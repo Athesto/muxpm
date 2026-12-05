@@ -30,8 +30,8 @@ Built as an explicit, lightweight alternative to:
 
 | Layer | File | Responsibility | Portability |
 | --- | --- | --- | --- |
-| **Layer 1 (Pure Mux)** | [`reset-theme.conf`](reset-theme.conf) | Resets ~35 native visual options (`set-option -guq` / `set-window-option -guq`). Never touches `prefix`, `mouse`, `mode-keys`, or keybindings. | **100% shared** between `tmux` and `psmux`. |
-| **Layer 2 (Minimal Shell)** | [`muxpm.sh`](muxpm.sh) / [`muxpm.ps1`](muxpm.ps1) | Only where a **loop** or **`git`** is unavoidable: clearing dynamic `@*` options (preserving `@muxpm_*` and `@muxpm_keep`), and iterating `@plugins` for `install`/`update`/`clean`/`sync`/`list`/`lock`/`restore`. | Native shell per OS, zero compiled binaries. |
+| **Layer 1 (Pure Mux)** | [`src/reset-theme.conf`](src/reset-theme.conf) | Resets ~35 native visual options (`set-option -guq` / `set-window-option -guq`). Never touches `prefix`, `mouse`, `mode-keys`, or keybindings. | **100% shared** between `tmux` and `psmux`. |
+| **Layer 2 (Minimal Shell)** | [`src/muxpm.sh`](src/muxpm.sh) / [`src/muxpm.ps1`](src/muxpm.ps1) | Only where a **loop** or **`git`** is unavoidable: clearing dynamic `@*` options (preserving `@muxpm_*` and `@muxpm_keep`), and iterating `@plugins` for `install`/`update`/`clean`/`sync`/`list`/`lock`/`restore`/`self-update`. | Native shell per OS, zero compiled binaries. |
 
 ---
 
@@ -112,6 +112,8 @@ Built as an explicit, lightweight alternative to:
 | `list` | *(CLI)* | Lists declared plugins, `#ref`, and state (`installed`, `local`, `missing`). |
 | `lock` | *(CLI, `@muxpm_lock`)* | Writes exact `<owner>/<repo> <sha>` pins to `muxpm.lock`. |
 | `restore` | *(CLI, `@muxpm_lock`)* | Checks out locked commits from `muxpm.lock` and reloads. |
+| `self-update [--check]` | *(CLI)* | Checks `VERSION` remotely and updates `muxpm` + `reset-theme.conf` atomically. |
+| `-v`, `--version` | *(CLI)* | Prints the installed `muxpm` version (unified SemVer across `.sh` and `.ps1`). |
 
 | Feature Flag | Default | Effect |
 | --- | --- | --- |
@@ -122,16 +124,17 @@ Built as an explicit, lightweight alternative to:
 
 ---
 
-## Tests
+## Development & Tests
 
-- **Unix (`bats-core` + `shellcheck`, 20 tests)**:
-  ```sh
-  bats tests
-  ```
-- **Windows / PowerShell (`Pester` v5, 18 tests)**:
-  ```powershell
-  Invoke-Pester -Path tests/muxpm.Tests.ps1 -CI
-  ```
+Development tasks use [`just`](https://github.com/casey/just) for identical commands on macOS, Linux, and Windows (`just --list`):
+
+```sh
+just lint          # 90-col check, tabs, VERSION sync (sh == ps1), sh -n, shellcheck
+just test          # lint + Bats (23 tests on Unix) or Pester v5 (21 tests on Windows)
+just build         # assemble _site/ offline (website + compiled registry + src/*)
+just serve         # preview _site/ on http://localhost:8000
+just bump 0.2.0    # atomically bump VERSION, src/muxpm.sh, and src/muxpm.ps1
+```
 
 ---
 

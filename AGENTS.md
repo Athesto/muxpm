@@ -47,23 +47,18 @@ Enforced by `.editorconfig`, `.gitattributes`, `.githooks/pre-commit`, and `.git
 
 ## 5. Repository Map & Verification Commands
 
-- `muxpm.sh` + `tests/muxpm.bats` — Unix implementation + 20 Bats tests (incl. `sh -n` & `shellcheck`).
-- `muxpm.ps1` + `tests/muxpm.Tests.ps1` — Windows/`psmux` implementation + 18 Pester v5 tests (incl. AST syntax check, spaces in paths, `iex` pipe, `plugin.conf` + `*.ps1`, `ExecutionPolicy Bypass`).
-- `reset-theme.conf` — Shared Layer 1 visual reset.
-- `index.html` — Trilingual (`ES | EN | PT`) landing page, live `reset-theme` simulator, Unix (`tmux`) + Windows (`psmux`) Quickstart builder, GitHub stars badge for `Athesto/muxpm`, and star-ranked Plugin Index (`#indice`).
-- `registry.json` / `registry.js` / `registry.tsv` + `scripts/update-registry.py` — Curated 20-plugin catalog + self-repo stars, refreshed daily via `.github/workflows/ci.yml`.
+- `VERSION` — Single SemVer source of truth validated by `just lint` and both test suites (`src/muxpm.sh --version` and `src/muxpm.ps1 --version` must match).
+- `justfile` — Cross-platform dev/CI task runner (`just lint`, `just test`, `just build`, `just build-online`, `just serve`, `just bump X.Y.Z`).
+- `src/muxpm.sh` + `tests/muxpm.bats` — Unix implementation + 23 Bats tests (incl. `sh -n`, `shellcheck`, `--version`, `self-update`).
+- `src/muxpm.ps1` + `tests/muxpm.Tests.ps1` — Windows/`psmux` implementation + 21 Pester v5 tests (incl. AST check, `--version`, `self-update`, spaces, `iex` pipe, `plugin.conf` + `*.ps1`).
+- `src/reset-theme.conf` — Shared Layer 1 visual reset.
+- `website/index.html` + `website/registry.json` — Trilingual (`ES | EN | PT`) landing page and curated 20-plugin catalog.
+- `scripts/update-registry.py` + `.github/workflows/pages.yml` — Compiles `_site/` (fetching live GitHub stars + self-repo stars, generating `registry.js`/`registry.tsv` without bot git commits, and publishing `muxpm.sh`, `muxpm.ps1`, `reset-theme.conf`, `VERSION` at the Pages root).
 
 ```sh
-# Unix lint + tests
-bats tests
-
-# Line-length guard (<= 90 chars)
-awk 'length($0) > 90 { print FILENAME ":" NR " (" length($0) "): " $0; err=1 } END { exit err }' \
-  muxpm.sh muxpm.ps1 reset-theme.conf tests/muxpm.bats tests/muxpm.Tests.ps1 .githooks/pre-commit
-
-# PowerShell tests (Windows / macOS / Linux with Pester v5)
-pwsh -NoProfile -Command 'Invoke-Pester -Path tests/muxpm.Tests.ps1 -CI'
-
-# Regenerate registry.js and registry.tsv offline
-python3 scripts/update-registry.py --offline
+just lint          # 90-col guard, no tabs, VERSION sync, sh -n, shellcheck
+just test          # lint + Bats (Unix) or Pester v5 (Windows)
+just build         # assemble _site/ offline
+just build-online  # assemble _site/ refreshing live GitHub stars
+just bump 0.2.0    # update VERSION, src/muxpm.sh, and src/muxpm.ps1 atomically
 ```

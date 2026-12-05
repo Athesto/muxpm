@@ -3,7 +3,9 @@
 
 BeforeAll {
   $script:RootDir = Split-Path -Parent $PSScriptRoot
-  $script:MuxpmScript = Join-Path $script:RootDir 'muxpm.ps1'
+  $script:SrcDir = Join-Path $script:RootDir 'src'
+  $script:MuxpmScript = Join-Path $script:SrcDir 'muxpm.ps1'
+  $script:VersionFile = Join-Path $script:RootDir 'VERSION'
   $script:IsWin = ($env:OS -eq 'Windows_NT')
   $script:PsExe = if ($script:IsWin) {
     $p = Get-Command pwsh -ErrorAction SilentlyContinue
@@ -186,7 +188,7 @@ Describe 'muxpm.ps1' {
 
   It 'setup installs via iex pipe using MUXPM_BASE_URL' {
     $dest = Join-Path $script:Ctx.Base 'piped-muxpm'
-    $baseUri = To-FileUri $script:RootDir
+    $baseUri = To-FileUri $script:SrcDir
     $scriptText = Get-Content -LiteralPath $script:MuxpmScript -Raw
     $savedHome = $env:MUXPM_HOME
     $savedDir = $env:MUXPM_DIR
@@ -443,5 +445,71 @@ Describe 'muxpm.ps1' {
     $calls | Should -Not -Match '@continuum-save-interval'
     $calls | Should -Not -Match '@custom_keep'
     $calls | Should -Not -Match 'prefix'
+  }
+
+  It 'version matches root VERSION file and SemVer format' {
+    $expected = (Get-Content -LiteralPath $script:VersionFile -Raw).Trim()
+    $expected | Should -Match '^\d+\.\d+\.\d+$'
+
+    $r1 = Invoke-Muxpm $script:Ctx @('--version')
+    $r1.ExitCode | Should -Be 0
+    $r1.Output.Trim() | Should -Be "muxpm $expected"
+
+    $r2 = Invoke-Muxpm $script:Ctx @('-v')
+    $r2.ExitCode | Should -Be 0
+    $r2.Output.Trim() | Should -Be "muxpm $expected"
+  }
+
+  It 'self-update --check reports up-to-date and available update' {
+    $remote = Join-Path $script:Ctx.Base 'remote'
+    New-Item -ItemType Directory -Force -Path $remote | Out-Null
+    Copy-Item -LiteralPath $script:VersionFile -Destination (Join-Path $remote 'VERSION')
+    $uri = To-FileUri $remote
+
+    $r1 = Invoke-Muxpm $script:Ctx @('self-update', '--check') @{ MUXPM_BASE_URL = $uri }
+    $r1.ExitCode | Should -Be 0
+    $r1.Output | Should -Match 'up to date'
+
+    Set-Content -LiteralPath (Join-Path $remote 'VERSION') -Value '9.9.9' -Encoding UTF8
+    $r2 = Invoke-Muxpm $script:Ctx @('self-update', '--check') @{ MUXPM_BASE_URL = $uri }
+    $r2.ExitCode | Should -Be 0
+    $r2.Output | Should -Match 'update available:.*9\.9\.9'
+  }
+
+  It 'self-update downloads new muxpm.ps1 and reset-theme.conf atomically' {
+    $inst = Join-Path $script:Ctx.Base 'inst'
+    $remote = Join-Path $script:Ctx.Base 'remote'
+    New-Item -ItemType Directory -Force -Path $remote | Out-Null
+    [void](Invoke-Muxpm $script:Ctx @('setup', $inst))
+
+    Set-Content -LiteralPath (Join-Path $remote 'VERSION') -Value '9.9.9' -Encoding UTF8
+    $orig = Get-Content -LiteralPath $script:MuxpmScript -Raw
+    $patched = $orig -replace "Version = '[^']+'", "Version = '9.9.9'"
+    Set-Content -LiteralPath (Join-Path $remote 'muxpm.ps1') `
+      -Value $patched -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $remote 'reset-theme.conf') `
+      -Value '# updated reset' -Encoding UTF8
+
+    $instScript = Join-Path $inst 'muxpm.ps1'
+    $savedUrl = $env:MUXPM_BASE_URL
+    $savedMux = $env:MUXPM_MUX
+    $env:MUXPM_BASE_URL = To-FileUri $remote
+    $env:MUXPM_MUX = $script:Ctx.MockBin
+    try {
+      $out = & $script:PsExe -NoProfile -ExecutionPolicy Bypass `
+        -File $instScript 'self-update' 2>&1
+      $LASTEXITCODE | Should -Be 0
+      ($out | Out-String) | Should -Match 'updated:.*9\.9\.9'
+
+      $verOut = & $script:PsExe -NoProfile -ExecutionPolicy Bypass `
+        -File $instScript '--version' 2>&1
+      $LASTEXITCODE | Should -Be 0
+      ($verOut | Out-String).Trim() | Should -Be 'muxpm 9.9.9'
+    } finally {
+      $env:MUXPM_BASE_URL = $savedUrl
+      $env:MUXPM_MUX = $savedMux
+    }
+    (Get-Content -LiteralPath (Join-Path $inst 'reset-theme.conf') -Raw) |
+      Should -Match '# updated reset'
   }
 }

@@ -3,7 +3,8 @@
 
 bats_require_minimum_version 1.5.0
 
-MUXPM="$BATS_TEST_DIRNAME/../muxpm.sh"
+MUXPM="$BATS_TEST_DIRNAME/../src/muxpm.sh"
+VERSION_FILE="$BATS_TEST_DIRNAME/../VERSION"
 
 setup() {
   export MOCK_STATE="$BATS_TEST_TMPDIR/state"
@@ -112,7 +113,7 @@ EOF
 
 @test "setup: installs via stdin pipe using MUXPM_BASE_URL" {
   dest="$BATS_TEST_TMPDIR/piped-muxpm"
-  src_dir=$(CDPATH='' cd -- "$BATS_TEST_DIRNAME/.." && pwd)
+  src_dir=$(CDPATH='' cd -- "$BATS_TEST_DIRNAME/../src" && pwd)
 
   run sh -c '
     cd "$1"
@@ -334,4 +335,52 @@ OPTS
   run ! grep -q "@continuum-save-interval" "$MOCK_STATE/calls.log"
   run ! grep -q "@custom_keep" "$MOCK_STATE/calls.log"
   run ! grep -q "prefix" "$MOCK_STATE/calls.log"
+}
+
+@test "version: --version matches root VERSION file and SemVer format" {
+  expected=$(cat "$VERSION_FILE")
+  [[ "$expected" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+  run sh "$MUXPM" --version
+  [ "$status" -eq 0 ]
+  [ "$output" = "muxpm $expected" ]
+
+  run sh "$MUXPM" -v
+  [ "$status" -eq 0 ]
+  [ "$output" = "muxpm $expected" ]
+}
+
+@test "self-update: --check reports up-to-date and available update" {
+  remote="$BATS_TEST_TMPDIR/remote"
+  mkdir -p "$remote"
+  cp "$VERSION_FILE" "$remote/VERSION"
+
+  run env MUXPM_BASE_URL="file://$remote" sh "$MUXPM" self-update --check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"up to date"* ]]
+
+  printf '9.9.9\n' > "$remote/VERSION"
+  run env MUXPM_BASE_URL="file://$remote" sh "$MUXPM" self-update --check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"update available:"*"9.9.9"* ]]
+}
+
+@test "self-update: downloads new muxpm.sh and reset-theme.conf atomically" {
+  inst="$BATS_TEST_TMPDIR/inst"
+  remote="$BATS_TEST_TMPDIR/remote"
+  mkdir -p "$inst" "$remote"
+  sh "$MUXPM" setup "$inst" >/dev/null
+
+  printf '9.9.9\n' > "$remote/VERSION"
+  sed "s/^VERSION=.*/VERSION='9.9.9'/" "$MUXPM" > "$remote/muxpm.sh"
+  printf '# updated reset\n' > "$remote/reset-theme.conf"
+
+  run env MUXPM_BASE_URL="file://$remote" sh "$inst/muxpm.sh" self-update
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"updated:"*"9.9.9"* ]]
+
+  run sh "$inst/muxpm.sh" --version
+  [ "$status" -eq 0 ]
+  [ "$output" = "muxpm 9.9.9" ]
+  grep -q "# updated reset" "$inst/reset-theme.conf"
 }

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Refresh GitHub star counts and metadata in registry.json, registry.js, and registry.tsv.
+"""Compile plugin registry (registry.json, registry.js, registry.tsv) into --out-dir.
 
-Uses only the Python standard library (zero external dependencies).
-Reads GITHUB_TOKEN from the environment when available to avoid low rate limits.
+Reads curated catalog from website/registry.json. Uses only Python stdlib.
+Does NOT mutate website/registry.json unless --write-source is passed.
 """
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
@@ -16,9 +17,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REGISTRY_JSON = ROOT / "registry.json"
-REGISTRY_JS = ROOT / "registry.js"
-REGISTRY_TSV = ROOT / "registry.tsv"
+DEFAULT_SRC = ROOT / "website" / "registry.json"
+DEFAULT_OUT = ROOT / "_site"
 SELF_REPO = "Athesto/muxpm"
 
 
@@ -26,7 +26,7 @@ def fetch_repo(repo: str, token: str | None) -> dict | None:
     url = f"https://api.github.com/repos/{repo}"
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "muxpm-registry-updater",
+        "User-Agent": "muxpm-registry-builder",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -44,15 +44,21 @@ def fetch_repo(repo: str, token: str | None) -> dict | None:
 
 
 def main() -> int:
-    offline = "--offline" in sys.argv[1:]
-    data = json.loads(REGISTRY_JSON.read_text(encoding="utf-8"))
+    parser = argparse.ArgumentParser(description="Build muxpm plugin registry artifacts.")
+    parser.add_argument("--input", type=Path, default=DEFAULT_SRC)
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--write-source", action="store_true")
+    args = parser.parse_args()
+
+    data = json.loads(args.input.read_text(encoding="utf-8"))
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     updated_count = 0
 
     data.setdefault("self_repo", SELF_REPO)
     data.setdefault("self_stars", 0)
 
-    if not offline:
+    if not args.offline:
         self_info = fetch_repo(data["self_repo"], token)
         if self_info:
             data["self_stars"] = int(
@@ -75,18 +81,19 @@ def main() -> int:
     # Sort descending by GitHub stars, tie-break alphabetically by repo
     data["plugins"].sort(key=lambda x: (-int(x.get("stars", 0)), x["repo"].lower()))
 
-    REGISTRY_JSON.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    json_text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    (args.out_dir / "registry.json").write_text(json_text, encoding="utf-8")
+
+    if args.write_source:
+        args.input.write_text(json_text, encoding="utf-8")
 
     js_payload = (
-        "// Auto-generated from registry.json by scripts/update-registry.py\n"
+        "// Auto-generated from website/registry.json by scripts/update-registry.py\n"
         f"window.MUXPM_REGISTRY = {json.dumps(data, ensure_ascii=False)};\n"
     )
-    REGISTRY_JS.write_text(js_payload, encoding="utf-8")
+    (args.out_dir / "registry.js").write_text(js_payload, encoding="utf-8")
 
-    # Plain TSV for future POSIX sh / PowerShell CLI search without jq
     tsv_lines = ["repo\tref\tcategory\tmux\tstars\tpushed_at\tpick\tarchived"]
     for item in data["plugins"]:
         tsv_lines.append(
@@ -103,9 +110,11 @@ def main() -> int:
                 ]
             )
         )
-    REGISTRY_TSV.write_text("\n".join(tsv_lines) + "\n", encoding="utf-8")
+    (args.out_dir / "registry.tsv").write_text("\n".join(tsv_lines) + "\n", encoding="utf-8")
 
-    print(f"Updated {updated_count}/{len(data['plugins'])} repos -> registry.json, .js, .tsv")
+    print(
+        f"Built registry ({updated_count}/{len(data['plugins'])} refreshed) -> {args.out_dir}"
+    )
     return 0
 
 

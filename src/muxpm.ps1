@@ -1,20 +1,22 @@
 #!/usr/bin/env pwsh
 # muxpm.ps1 - Layer 2 for Windows/psmux (native PowerShell 5.1+ and 7, zero deps)
 # Only implements operations where psmux has no native primitive (loops / git).
-param(
-  [Parameter(Position = 0)]
-  [string]$Command = '',
-  [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
-  [string[]]$CommandArgs = @()
-)
-
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Use automatic $args so PowerShell never eats CLI flags like -v, --version, --check.
+$Command = if ($args.Count -gt 0) { [string]$args[0] } else { '' }
+$CommandArgs = if ($args.Count -gt 1) {
+  @($args | Select-Object -Skip 1)
+} else {
+  @()
+}
 
 #----------------------------------------------------------------------------------------
 # METADATA AND HELP
 #----------------------------------------------------------------------------------------
 
+$script:Version = '0.1.0'
 $script:ScriptPath = ''
 if ($null -ne $MyInvocation.MyCommand -and
     $MyInvocation.MyCommand.PSObject.Properties['Path']) {
@@ -42,8 +44,9 @@ function _Print-Help {
   _Out @"
 Usage: ./$($script:Program) [command [args...]]
        ./$($script:Program) --help
+       ./$($script:Program) --version
 
-Minimal, zero-dependency plugin and theme manager for psmux (PowerShell 5.1+ / 7).
+Minimal, zero-dependency plugin and theme manager for psmux (v$($script:Version)).
 
 Commands:
   setup [dir]      Install muxpm.ps1 and reset-theme.conf (default: ~/.psmux/muxpm)
@@ -56,9 +59,11 @@ Commands:
   list             Show declared plugins, target directories, and status
   lock             Write commit SHAs to lockfile (requires @muxpm_lock on)
   restore          Checkout locked SHAs from lockfile (requires @muxpm_lock on)
+  self-update      Update muxpm itself (use --check to only check for updates)
 
 Options:
   -h, --help       Show this help and exit
+  -v, --version    Show muxpm version and exit
 
 Psmux Options:
   @plugins                 Space/newline-separated plugin specs (use set-option -ag)
@@ -108,6 +113,10 @@ function Invoke-Main {
 
   switch ($Cmd) {
     { $_ -in @('-h', '--help', 'help') } { _Print-Help; return 0 }
+    { $_ -in @('-v', '--version', 'version') } {
+      _Out "muxpm $($script:Version)"
+      return 0
+    }
     'setup' { return (Invoke-Setup -Rest $Rest) }
     { $_ -in @('reset-theme', 'reset') } { return (Invoke-ResetTheme) }
     'init' { return (Invoke-Init) }
@@ -118,6 +127,7 @@ function Invoke-Main {
     'list' { return (Invoke-List) }
     'lock' { return (Invoke-Lock) }
     'restore' { return (Invoke-Restore) }
+    'self-update' { return (Invoke-SelfUpdate -Rest $Rest) }
     default {
       [Console]::Error.WriteLine("Unknown command: $Cmd")
       return 1
@@ -133,8 +143,10 @@ function Invoke-Setup {
   param([string[]]$Rest)
 
   $defaultHome = Join-Path (_Default-BaseDir) 'muxpm'
-  $rawDest = if ($Rest.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($Rest[0])) {
-    $Rest[0]
+  $restList = @($Rest)
+  $rawDest = if ($restList.Count -gt 0 -and
+      -not [string]::IsNullOrWhiteSpace($restList[0])) {
+    $restList[0]
   } elseif ($env:MUXPM_HOME) {
     $env:MUXPM_HOME
   } else {
@@ -450,6 +462,63 @@ function Invoke-Restore {
   return 1
 }
 
+function Invoke-SelfUpdate {
+  param([string[]]$Rest)
+
+  $restList = @($Rest)
+  $checkOnly = $false
+  if ($restList.Count -gt 0 -and -not [string]::IsNullOrEmpty($restList[0])) {
+    if ($restList[0] -in @('--check', '-c')) {
+      $checkOnly = $true
+    } else {
+      [Console]::Error.WriteLine("muxpm self-update: unknown option: $($restList[0])")
+      return 1
+    }
+  }
+
+  $remoteVer = _Fetch-RemoteVersion
+  if ([string]::IsNullOrEmpty($remoteVer)) { return 1 }
+  if (-not ($remoteVer -match '^\d+\.\d+\.\d+$')) {
+    [Console]::Error.WriteLine("muxpm self-update: invalid remote version: $remoteVer")
+    return 1
+  }
+
+  if ($remoteVer -eq $script:Version) {
+    _Notify "muxpm is up to date ($($script:Version))"
+    return 0
+  }
+
+  if ($checkOnly) {
+    _Notify "muxpm update available: $($script:Version) -> $remoteVer"
+    return 0
+  }
+
+  $dest = if (-not [string]::IsNullOrEmpty($script:ScriptDir)) {
+    $script:ScriptDir
+  } else {
+    Join-Path (_Default-BaseDir) 'muxpm'
+  }
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+
+  $tmpPs1 = Join-Path $dest "muxpm.ps1.tmp.$PID"
+  $tmpRc = Join-Path $dest "reset-theme.conf.tmp.$PID"
+  try {
+    _Download-File "$($script:BaseUrl)/muxpm.ps1" $tmpPs1
+    _Download-File "$($script:BaseUrl)/reset-theme.conf" $tmpRc
+    Move-Item -LiteralPath $tmpPs1 -Destination (Join-Path $dest 'muxpm.ps1') -Force
+    $rcDest = Join-Path $dest 'reset-theme.conf'
+    Move-Item -LiteralPath $tmpRc -Destination $rcDest -Force
+  } catch {
+    Remove-Item -LiteralPath $tmpPs1 -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tmpRc -Force -ErrorAction SilentlyContinue
+    [Console]::Error.WriteLine('muxpm self-update: download failed')
+    return 1
+  }
+
+  _Notify "muxpm updated: $($script:Version) -> $remoteVer"
+  return 0
+}
+
 #----------------------------------------------------------------------------------------
 # HELPERS (internal functions prefixed with _)
 #----------------------------------------------------------------------------------------
@@ -619,6 +688,22 @@ function _Download-File {
     $iwrParams['UseBasicParsing'] = $true
   }
   Invoke-WebRequest @iwrParams
+}
+
+function _Fetch-RemoteVersion {
+  $url = "$($script:BaseUrl)/VERSION"
+  $tmpVer = Join-Path ([System.IO.Path]::GetTempPath()) "muxpm-ver-$PID.txt"
+  try {
+    _Download-File $url $tmpVer
+    $raw = Get-Content -LiteralPath $tmpVer -Raw
+    if ($null -eq $raw) { return '' }
+    return $raw.Trim()
+  } catch {
+    [Console]::Error.WriteLine("muxpm self-update: failed to fetch $url")
+    return ''
+  } finally {
+    Remove-Item -LiteralPath $tmpVer -Force -ErrorAction SilentlyContinue
+  }
 }
 
 function _Resolve-PowerShellExe {

@@ -7,6 +7,7 @@ set -eu
 # METADATA AND HELP
 #----------------------------------------------------------------------------------------
 
+VERSION='0.1.0'
 PROGRAM=$(basename -- "$0")
 DEFAULT_ARG='--help'
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -18,8 +19,9 @@ _print_help() {
   cat <<EOF
 Usage: ./${PROGRAM} [command [args...]]
        ./${PROGRAM} --help
+       ./${PROGRAM} --version
 
-Minimal, zero-dependency plugin and theme manager for tmux.
+Minimal, zero-dependency plugin and theme manager for tmux (v${VERSION}).
 
 Commands:
   setup [dir]      Install muxpm.sh and reset-theme.conf (default: ~/.tmux/muxpm)
@@ -32,9 +34,11 @@ Commands:
   list             Show declared plugins, target directories, and status
   lock             Write commit SHAs to lockfile (requires @muxpm_lock on)
   restore          Checkout locked SHAs from lockfile (requires @muxpm_lock on)
+  self-update      Update muxpm itself (use --check to only check for updates)
 
 Options:
   -h, --help       Show this help and exit
+  -v, --version    Show muxpm version and exit
 
 Tmux Options:
   @plugins                 Space/newline-separated plugin specs (use set-option -ag)
@@ -76,6 +80,7 @@ main() {
 
   case "$command" in
     -h|--help|help) _print_help ;;
+    -v|--version|version) printf 'muxpm %s\n' "$VERSION" ;;
     setup) setup "$@" ;;
     reset-theme|reset) reset_theme "$@" ;;
     init) init "$@" ;;
@@ -86,6 +91,7 @@ main() {
     list) list "$@" ;;
     lock) lock "$@" ;;
     restore) restore "$@" ;;
+    self-update) self_update "$@" ;;
     *)
       printf 'Unknown command: %s\n' "$command" >&2
       exit 1
@@ -421,6 +427,48 @@ restore() {
   [ "$failed" -eq 0 ]
 }
 
+self_update() {
+  check_only=0
+  case "${1:-}" in
+    "") ;;
+    --check|-c) check_only=1 ;;
+    *)
+      printf 'muxpm self-update: unknown option: %s\n' "$1" >&2
+      return 1
+      ;;
+  esac
+
+  remote_ver=$(_fetch_remote_version) || return 1
+  if ! _is_semver "$remote_ver"; then
+    printf 'muxpm self-update: invalid remote version: %s\n' "$remote_ver" >&2
+    return 1
+  fi
+
+  if [ "$remote_ver" = "$VERSION" ]; then
+    _notify "muxpm is up to date ($VERSION)"
+    return 0
+  fi
+
+  if [ "$check_only" -eq 1 ]; then
+    _notify "muxpm update available: $VERSION -> $remote_ver"
+    return 0
+  fi
+
+  tmp_sh="$SCRIPT_DIR/muxpm.sh.tmp.$$"
+  tmp_rc="$SCRIPT_DIR/reset-theme.conf.tmp.$$"
+  if ! _download "$BASE_URL/muxpm.sh" "$tmp_sh" ||
+    ! _download "$BASE_URL/reset-theme.conf" "$tmp_rc"; then
+    rm -f -- "$tmp_sh" "$tmp_rc"
+    printf 'muxpm self-update: download failed\n' >&2
+    return 1
+  fi
+
+  chmod +x "$tmp_sh"
+  mv -f -- "$tmp_sh" "$SCRIPT_DIR/muxpm.sh"
+  mv -f -- "$tmp_rc" "$SCRIPT_DIR/reset-theme.conf"
+  _notify "muxpm updated: $VERSION -> $remote_ver"
+}
+
 #----------------------------------------------------------------------------------------
 # HELPERS (internal functions prefixed with _)
 #----------------------------------------------------------------------------------------
@@ -497,6 +545,13 @@ _download() {
   url="$1"
   out="$2"
 
+  case "$url" in
+    file://*)
+      cp "${url#file://}" "$out"
+      return
+      ;;
+  esac
+
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL "$url" -o "$out"
     return
@@ -507,8 +562,41 @@ _download() {
     return
   fi
 
-  printf 'muxpm: curl or wget is required for setup\n' >&2
+  printf 'muxpm: curl or wget is required for downloads\n' >&2
   return 1
+}
+
+_fetch_remote_version() {
+  url="$BASE_URL/VERSION"
+  tmp_ver="${TMPDIR:-/tmp}/muxpm-ver.$$"
+  if ! _download "$url" "$tmp_ver" 2>/dev/null; then
+    rm -f -- "$tmp_ver"
+    printf 'muxpm self-update: failed to fetch %s\n' "$url" >&2
+    return 1
+  fi
+  IFS= read -r ver < "$tmp_ver" || ver=""
+  rm -f -- "$tmp_ver"
+  # Strip CR and surrounding spaces without external tools
+  cr=$(printf '\r')
+  ver="${ver%"$cr"}"
+  ver="${ver#"${ver%%[![:space:]]*}"}"
+  ver="${ver%"${ver##*[![:space:]]}"}"
+  printf '%s\n' "$ver"
+}
+
+_is_semver() {
+  case "$1" in
+    *[!0-9.]*|""|.*|*.) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  # Ensure exactly 3 dot-separated numeric parts
+  rest="${1#*.}"
+  case "$rest" in
+    *.*.*) return 1 ;;
+    *.*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Parses a plugin spec into global variables:

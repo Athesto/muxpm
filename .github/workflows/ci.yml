@@ -4,14 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    # Refresh GitHub star counts daily at 06:00 UTC
-    - cron: "0 6 * * *"
-  workflow_dispatch:
 
 jobs:
   test-unix:
-    if: github.event_name != 'schedule'
     timeout-minutes: 5
     strategy:
       fail-fast: false
@@ -20,6 +15,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
 
       - name: Install Bats and shellcheck (Linux)
         if: runner.os == 'Linux'
@@ -29,25 +25,18 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install bats-core shellcheck tmux
 
-      - name: Check max line length (<= 90 chars)
-        run: |
-          awk 'length($0) > 90 { print FILENAME ":" NR " (" length($0) "): " $0; err=1 } END { exit err }' \
-            muxpm.sh \
-            muxpm.ps1 \
-            reset-theme.conf \
-            tests/muxpm.bats \
-            tests/muxpm.Tests.ps1 \
-            .githooks/pre-commit
+      - name: Run lint, version check, and Bats suite
+        run: just test
 
-      - name: Run Bats test suite
-        run: bats tests
+      - name: Verify offline site build
+        run: just build
 
   test-windows:
-    if: github.event_name != 'schedule'
     timeout-minutes: 5
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
 
       - name: Ensure Pester v5 is installed
         shell: pwsh
@@ -57,28 +46,6 @@ jobs:
             Install-Module -Name Pester -MinimumVersion 5.0.0 -Force -Scope CurrentUser -SkipPublisherCheck
           }
 
-      - name: Run Pester test suite
+      - name: Run lint, version check, and Pester suite
         shell: pwsh
-        run: Invoke-Pester -Path tests/muxpm.Tests.ps1 -CI
-
-  update-registry:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Fetch latest GitHub star counts
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/update-registry.py
-
-      - name: Commit updated registry if changed
-        run: |
-          git diff --quiet registry.json && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add registry.json registry.js registry.tsv
-          git commit -m "chore(registry): update plugin stars"
-          git push
+        run: just test

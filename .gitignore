@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 *.tmp.*
 muxpm.lock
+_site/
+website/registry.js
+website/registry.tsv
