@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
   schedule:
-    # Refresh GitHub star counts and redeploy daily at 06:00 UTC (no git commits)
-    - cron: "0 6 * * *"
+    # Refresh GitHub star counts and redeploy weekly (Mondays 06:00 UTC, no git commits)
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 permissions:
