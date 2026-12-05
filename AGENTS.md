@@ -71,7 +71,8 @@ just bump 0.2.0    # update VERSION, src/muxpm.sh, and src/muxpm.ps1 atomically
 - [ ] **Explicar el código función por función al autor**, con foco especial en la arquitectura de las pruebas (`tests/muxpm.bats` con mock POSIX `tmux` + repos `file://`, y `tests/muxpm.Tests.ps1` en Pester v5 con mock `.ps1` in-process, rutas con espacios y `iex` pipe).
 - [ ] **Probar en Windows real con `psmux`**: validar `irm https://athesto.github.io/muxpm/muxpm.ps1 | iex`, `~/.psmux.conf`, `<prefix> I`/`U`/`M-u`, `reset-theme` y `self-update` tanto en Windows PowerShell 5.1 como en `pwsh` 7.
 
-### Documentación visual (README)
+### Documentación visual (README y marca)
+- [ ] **Diseñar un logo oficial de `muxpm`** (SVG minimalista para encabezado del `README.md`, favicon de `website/index.html` y tarjeta Open Graph / social preview del repo en GitHub).
 - [ ] **Crear animaciones / GIFs para `README.md`** (con `vhs` o `asciinema`):
   - Instalación en 1 comando (`setup`) + carga/instalación en `display-popup`.
   - Cambio de tema en vivo (`catppuccin` → `gruvbox` → `vanilla`) con `reset-theme` sin residuos en la 1.ª recarga (`<prefix> R`).
