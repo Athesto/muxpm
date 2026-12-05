@@ -20,78 +20,40 @@ BeforeAll {
     $loaded = Join-Path $base 'loaded.log'
     New-Item -ItemType Directory -Force -Path $state | Out-Null
 
-    if ($script:IsWin) {
-      $mockPs1 = Join-Path $base 'mock-psmux.ps1'
-      $mockCmd = Join-Path $base 'mock-psmux.cmd'
-      @'
-param([Parameter(ValueFromRemainingArguments=$true)][string[]]$A)
+    $mockBin = Join-Path $base 'mock-psmux.ps1'
+    @'
 $st = $env:MOCK_STATE
-if ($A.Count -eq 0) { exit 0 }
-$cmd = $A[0]
-$rest = if ($A.Count -gt 1) { $A[1..($A.Count - 1)] } else { @() }
+if ($args.Count -eq 0) { exit 0 }
+$cmd = $args[0]
 switch ($cmd) {
   'show-option' {
-    $opt = $rest[1]
-    $f = Join-Path $st $opt
+    $f = Join-Path $st $args[2]
     if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw }
   }
   'show-options' {
-    $scope = $rest[0]
-    $f = Join-Path $st "options$scope"
+    $f = Join-Path $st ("options" + $args[1])
     if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f }
   }
   'set-option' {
     Add-Content -LiteralPath (Join-Path $st 'calls.log') `
-      -Value "set-option $($rest[0]) $($rest[1])"
+      -Value "set-option $($args[1]) $($args[2])"
   }
   'source-file' {
     Add-Content -LiteralPath (Join-Path $st 'calls.log') `
-      -Value "source-file $($rest[0]) $($rest[1])"
+      -Value "source-file $($args[1]) $($args[2])"
   }
   'bind-key' {
+    $tail = @($args | Select-Object -Skip 1)
     Add-Content -LiteralPath (Join-Path $st 'calls.log') `
-      -Value ("bind-key " + ($rest -join ' '))
+      -Value ("bind-key " + ($tail -join ' '))
   }
   'display-message' {
+    $tail = @($args | Select-Object -Skip 1)
     Add-Content -LiteralPath (Join-Path $st 'calls.log') `
-      -Value ("display-message " + ($rest -join ' '))
+      -Value ("display-message " + ($tail -join ' '))
   }
 }
-'@ | Set-Content -LiteralPath $mockPs1 -Encoding UTF8
-      $cmdBody = "@echo off`r`n`"$($script:PsExe)`" -NoProfile " +
-        "-ExecutionPolicy Bypass -File `"$mockPs1`" %*`r`n"
-      [System.IO.File]::WriteAllText($mockCmd, $cmdBody)
-      $mockBin = $mockCmd
-    } else {
-      $mockBin = Join-Path $base 'mock-psmux'
-      @'
-#!/bin/sh
-cmd="$1"; shift
-case "$cmd" in
-  show-option)
-    opt="$2"
-    [ -f "$MOCK_STATE/$opt" ] && cat "$MOCK_STATE/$opt"
-    ;;
-  show-options)
-    scope="$1"
-    [ -f "$MOCK_STATE/options$scope" ] && cat "$MOCK_STATE/options$scope"
-    ;;
-  set-option)
-    printf 'set-option %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
-    ;;
-  source-file)
-    printf 'source-file %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
-    ;;
-  bind-key)
-    printf 'bind-key %s\n' "$*" >> "$MOCK_STATE/calls.log"
-    ;;
-  display-message)
-    printf 'display-message %s\n' "$*" >> "$MOCK_STATE/calls.log"
-    ;;
-esac
 '@ | Set-Content -LiteralPath $mockBin -Encoding UTF8
-      & chmod +x $mockBin
-    }
 
     return [PSCustomObject]@{
       Base = $base

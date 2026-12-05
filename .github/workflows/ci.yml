@@ -12,7 +12,9 @@ on:
 jobs:
   test-unix:
     if: github.event_name != 'schedule'
+    timeout-minutes: 5
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -42,6 +44,7 @@ jobs:
 
   test-windows:
     if: github.event_name != 'schedule'
+    timeout-minutes: 5
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

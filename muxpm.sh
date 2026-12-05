@@ -72,7 +72,7 @@ EOF
 
 main() {
   command="${1:-$DEFAULT_ARG}"
-  shift 1 2>/dev/null || true
+  [ "$#" -gt 0 ] && shift 1
 
   case "$command" in
     -h|--help|help) _print_help ;;
