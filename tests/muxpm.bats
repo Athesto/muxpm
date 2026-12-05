@@ -1,0 +1,337 @@
+#!/usr/bin/env bats
+# Bats test suite for muxpm.sh (runs against POSIX sh with isolated mock tmux).
+
+bats_require_minimum_version 1.5.0
+
+MUXPM="$BATS_TEST_DIRNAME/../muxpm.sh"
+
+setup() {
+  export MOCK_STATE="$BATS_TEST_TMPDIR/state"
+  export MUXPM_DIR="$BATS_TEST_TMPDIR/plugins"
+  export LOADED_LOG="$BATS_TEST_TMPDIR/loaded.log"
+  export MUXPM_MUX="$BATS_TEST_TMPDIR/mock-tmux"
+  mkdir -p "$MOCK_STATE"
+
+  cat > "$MUXPM_MUX" <<'EOF'
+#!/bin/sh
+cmd="$1"; shift
+case "$cmd" in
+  show-option)
+    opt="$2"
+    [ -f "$MOCK_STATE/$opt" ] && cat "$MOCK_STATE/$opt"
+    ;;
+  show-options)
+    scope="$1"
+    [ -f "$MOCK_STATE/options$scope" ] && cat "$MOCK_STATE/options$scope"
+    ;;
+  set-option)
+    printf 'set-option %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
+    ;;
+  source-file)
+    printf 'source-file %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
+    ;;
+  bind-key)
+    printf 'bind-key %s\n' "$*" >> "$MOCK_STATE/calls.log"
+    ;;
+  display-message)
+    printf 'display-message %s\n' "$*" >> "$MOCK_STATE/calls.log"
+    ;;
+esac
+EOF
+  chmod +x "$MUXPM_MUX"
+}
+
+set_mux_opt() {
+  printf '%s' "$2" > "$MOCK_STATE/$1"
+}
+
+make_remote_repo() {
+  owner="$1"
+  repo="$2"
+  rdir="$BATS_TEST_TMPDIR/remotes/$owner/$repo"
+  mkdir -p "$rdir"
+  git -C "$rdir" init -q -b main
+  git -C "$rdir" config user.email "test@example.com"
+  git -C "$rdir" config user.name "Test"
+  cat > "$rdir/plugin.tmux" <<EOF
+#!/bin/sh
+printf '%s\n' "loaded:$owner/$repo" >> "$LOADED_LOG"
+EOF
+  chmod +x "$rdir/plugin.tmux"
+  git -C "$rdir" add plugin.tmux
+  git -C "$rdir" commit -q -m "v1"
+  git -C "$rdir" tag v1.0
+}
+
+make_local_plugin() {
+  ldir="$BATS_TEST_TMPDIR/local-plugin"
+  mkdir -p "$ldir"
+  cat > "$ldir/local.tmux" <<EOF
+#!/bin/sh
+printf '%s\n' "loaded:local" >> "$LOADED_LOG"
+EOF
+  chmod +x "$ldir/local.tmux"
+  printf '%s\n' "$ldir"
+}
+
+@test "lint: muxpm.sh passes POSIX sh syntax check" {
+  run sh -n "$MUXPM"
+  [ "$status" -eq 0 ]
+}
+
+@test "lint: muxpm.sh passes shellcheck" {
+  command -v shellcheck >/dev/null 2>&1 || skip "shellcheck not installed"
+  run shellcheck "$MUXPM"
+  [ "$status" -eq 0 ]
+}
+
+@test "help: prints usage with --help and with no arguments" {
+  run sh "$MUXPM" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Commands:"* ]]
+
+  run sh "$MUXPM"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Usage:"* ]]
+}
+
+@test "cli: rejects unknown commands with non-zero exit" {
+  run sh "$MUXPM" nonexistent-cmd
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unknown command:"* ]]
+}
+
+@test "setup: installs locally into target dir and creates plugins dir" {
+  dest="$BATS_TEST_TMPDIR/installed-muxpm"
+  run sh "$MUXPM" setup "$dest"
+  [ "$status" -eq 0 ]
+  [ -x "$dest/muxpm.sh" ]
+  [ -f "$dest/reset-theme.conf" ]
+  [ -d "$MUXPM_DIR" ]
+}
+
+@test "setup: installs via stdin pipe using MUXPM_BASE_URL" {
+  dest="$BATS_TEST_TMPDIR/piped-muxpm"
+  src_dir=$(CDPATH='' cd -- "$BATS_TEST_DIRNAME/.." && pwd)
+
+  run sh -c '
+    cd "$1"
+    MUXPM_BASE_URL="file://$2" sh -s -- setup "$3" < "$2/muxpm.sh"
+  ' _ "$BATS_TEST_TMPDIR" "$src_dir" "$dest"
+
+  [ "$status" -eq 0 ]
+  [ -x "$dest/muxpm.sh" ]
+  [ -f "$dest/reset-theme.conf" ]
+}
+
+@test "setup: auto-detects XDG config without creating ghost ~/.tmux" {
+  fake_home="$BATS_TEST_TMPDIR/xdg-home"
+  mkdir -p "$fake_home/.config/tmux"
+  touch "$fake_home/.config/tmux/tmux.conf"
+
+  run env -u MUXPM_DIR HOME="$fake_home" XDG_CONFIG_HOME="$fake_home/.config" \
+    sh "$MUXPM" setup
+  [ "$status" -eq 0 ]
+  [ -x "$fake_home/.config/tmux/muxpm/muxpm.sh" ]
+  [ -d "$fake_home/.config/tmux/plugins" ]
+  [ ! -e "$fake_home/.tmux" ]
+}
+
+@test "install: clones colliding repo names under <owner>/<repo> and pins #tag" {
+  make_remote_repo alpha tmux
+  make_remote_repo beta tmux
+  alpha="file://$BATS_TEST_TMPDIR/remotes/alpha/tmux#v1.0"
+  beta="file://$BATS_TEST_TMPDIR/remotes/beta/tmux"
+  set_mux_opt "@plugins" "$alpha $beta "
+
+  run sh "$MUXPM" install
+  [ "$status" -eq 0 ]
+  [ -d "$MUXPM_DIR/alpha/tmux/.git" ]
+  [ -d "$MUXPM_DIR/beta/tmux/.git" ]
+  grep -q "loaded:alpha/tmux" "$LOADED_LOG"
+  grep -q "loaded:beta/tmux" "$LOADED_LOG"
+}
+
+@test "install: loads local plugins without touching git" {
+  local_dir=$(make_local_plugin)
+  set_mux_opt "@plugins" "$local_dir "
+
+  run sh "$MUXPM" install
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[local]"* ]]
+  grep -q "loaded:local" "$LOADED_LOG"
+}
+
+@test "install: fails cleanly on invalid plugin spec" {
+  set_mux_opt "@plugins" "not-a-valid-spec "
+
+  run sh "$MUXPM" install
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"invalid plugin spec"* ]]
+}
+
+@test "list: reports missing, installed, and local plugin states" {
+  make_remote_repo alpha tmux
+  local_dir=$(make_local_plugin)
+  set_mux_opt "@plugins" \
+    "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux#v1.0 $local_dir "
+
+  run sh "$MUXPM" list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[missing]"*"alpha/tmux (v1.0)"* ]]
+  [[ "$output" == *"[local]"*"$local_dir"* ]]
+
+  sh "$MUXPM" install >/dev/null
+  run sh "$MUXPM" list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[installed]"*"alpha/tmux (v1.0)"* ]]
+}
+
+@test "init: binds default keys and executes installed *.tmux entrypoints" {
+  make_remote_repo alpha tmux
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux "
+  sh "$MUXPM" install >/dev/null
+  rm -f "$LOADED_LOG" "$MOCK_STATE/calls.log"
+
+  run sh "$MUXPM" init
+  [ "$status" -eq 0 ]
+  grep -q "bind-key -T prefix I run-shell" "$MOCK_STATE/calls.log"
+  grep -q "bind-key -T prefix U run-shell" "$MOCK_STATE/calls.log"
+  grep -q "bind-key -T prefix M-u run-shell" "$MOCK_STATE/calls.log"
+  grep -q "loaded:alpha/tmux" "$LOADED_LOG"
+}
+
+@test "init: binds display-popup when @muxpm_popup is on" {
+  set_mux_opt "@muxpm_popup" "on"
+  set_mux_opt "@muxpm_sync_key" "M-s"
+
+  run sh "$MUXPM" init
+  [ "$status" -eq 0 ]
+  grep -q "bind-key -T prefix I display-popup" "$MOCK_STATE/calls.log"
+  grep -q "bind-key -T prefix M-s display-popup" "$MOCK_STATE/calls.log"
+}
+
+@test "init: auto-installs missing plugins when @muxpm_auto_install is on" {
+  make_remote_repo alpha tmux
+  set_mux_opt "@muxpm_auto_install" "on"
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux "
+
+  run sh "$MUXPM" init
+  [ "$status" -eq 0 ]
+  [ -d "$MUXPM_DIR/alpha/tmux/.git" ]
+  grep -q "loaded:alpha/tmux" "$LOADED_LOG"
+}
+
+@test "update: transitions from detached #tag back to remote default HEAD" {
+  make_remote_repo alpha tmux
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux#v1.0 "
+  sh "$MUXPM" install >/dev/null
+
+  echo "# v2" >> "$BATS_TEST_TMPDIR/remotes/alpha/tmux/plugin.tmux"
+  git -C "$BATS_TEST_TMPDIR/remotes/alpha/tmux" commit -q -am "v2"
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux "
+
+  run sh "$MUXPM" update
+  [ "$status" -eq 0 ]
+  grep -q "# v2" "$MUXPM_DIR/alpha/tmux/plugin.tmux"
+}
+
+@test "clean: removes unused <owner>/<repo> git repos, preserves local and level-1 dirs" {
+  make_remote_repo alpha tmux
+  make_remote_repo beta tmux
+  local_dir=$(make_local_plugin)
+  alpha="file://$BATS_TEST_TMPDIR/remotes/alpha/tmux"
+  beta="file://$BATS_TEST_TMPDIR/remotes/beta/tmux"
+  set_mux_opt "@plugins" "$alpha $beta $local_dir "
+  sh "$MUXPM" install >/dev/null
+
+  # Simulate legacy level-1 TPM folder (must remain untouched)
+  mkdir -p "$MUXPM_DIR/legacy-tpm/.git"
+
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux $local_dir "
+  run sh "$MUXPM" clean
+  [ "$status" -eq 0 ]
+  [ -d "$MUXPM_DIR/alpha/tmux/.git" ]
+  [ ! -d "$MUXPM_DIR/beta/tmux" ]
+  [ ! -d "$MUXPM_DIR/beta" ]
+  [ -d "$local_dir" ]
+  [ -d "$MUXPM_DIR/legacy-tpm/.git" ]
+}
+
+@test "sync: installs missing, updates active, and cleans removed plugins" {
+  make_remote_repo alpha tmux
+  make_remote_repo beta tmux
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/beta/tmux "
+  sh "$MUXPM" install >/dev/null
+
+  echo "# alpha v2" >> "$BATS_TEST_TMPDIR/remotes/alpha/tmux/plugin.tmux"
+  git -C "$BATS_TEST_TMPDIR/remotes/alpha/tmux" commit -q -am "v2"
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux "
+
+  run sh "$MUXPM" sync
+  [ "$status" -eq 0 ]
+  [ -d "$MUXPM_DIR/alpha/tmux/.git" ]
+  grep -q "# alpha v2" "$MUXPM_DIR/alpha/tmux/plugin.tmux"
+  [ ! -d "$MUXPM_DIR/beta/tmux" ]
+}
+
+@test "lock & restore: refused when @muxpm_lock feature flag is off" {
+  run sh "$MUXPM" lock
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"disabled"* ]]
+
+  run sh "$MUXPM" restore
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"disabled"* ]]
+}
+
+@test "lock & restore: saves exact SHAs and restores them when flag is on" {
+  make_remote_repo alpha tmux
+  set_mux_opt "@muxpm_lock" "on"
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux#v1.0 "
+  sh "$MUXPM" install >/dev/null
+
+  v1_sha=$(git -C "$MUXPM_DIR/alpha/tmux" rev-parse HEAD)
+  run sh "$MUXPM" lock
+  [ "$status" -eq 0 ]
+  grep -q "alpha/tmux $v1_sha" "$MUXPM_DIR/muxpm.lock"
+
+  echo "# v2" >> "$BATS_TEST_TMPDIR/remotes/alpha/tmux/plugin.tmux"
+  git -C "$BATS_TEST_TMPDIR/remotes/alpha/tmux" commit -q -am "v2"
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/tmux "
+  sh "$MUXPM" update >/dev/null
+  [ "$(git -C "$MUXPM_DIR/alpha/tmux" rev-parse HEAD)" != "$v1_sha" ]
+
+  run sh "$MUXPM" restore
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$MUXPM_DIR/alpha/tmux" rev-parse HEAD)" = "$v1_sha" ]
+}
+
+@test "reset-theme: sources reset-theme.conf and clears @* except @muxpm_* and keep" {
+  set_mux_opt "@muxpm_keep" "@continuum-* @custom_keep"
+  cat > "$MOCK_STATE/options-g" <<'OPTS'
+prefix C-s
+@muxpm_dir ~/.tmux/plugins
+@muxpm_keep "@continuum-* @custom_keep"
+@continuum-save-interval 15
+@custom_keep yes
+@catppuccin_flavor mocha
+@any_theme_var 123
+OPTS
+  cat > "$MOCK_STATE/options-wg" <<'OPTS'
+mode-keys vi
+@win_theme_var 1
+OPTS
+
+  run sh "$MUXPM" reset-theme
+  [ "$status" -eq 0 ]
+  grep -q "source-file -q .*reset-theme.conf" "$MOCK_STATE/calls.log"
+  grep -q "set-option -guq @catppuccin_flavor" "$MOCK_STATE/calls.log"
+  grep -q "set-option -guq @any_theme_var" "$MOCK_STATE/calls.log"
+  grep -q "set-option -wguq @win_theme_var" "$MOCK_STATE/calls.log"
+  run ! grep -q "@muxpm_dir" "$MOCK_STATE/calls.log"
+  run ! grep -q "@muxpm_keep" "$MOCK_STATE/calls.log"
+  run ! grep -q "@continuum-save-interval" "$MOCK_STATE/calls.log"
+  run ! grep -q "@custom_keep" "$MOCK_STATE/calls.log"
+  run ! grep -q "prefix" "$MOCK_STATE/calls.log"
+}

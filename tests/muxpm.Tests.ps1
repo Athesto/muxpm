@@ -1,0 +1,485 @@
+# Pester v5 test suite for muxpm.ps1 (works on Windows PowerShell 5.1+, pwsh on
+# Windows, macOS, and Linux with isolated mock psmux and local file:// git repos).
+
+BeforeAll {
+  $script:RootDir = Split-Path -Parent $PSScriptRoot
+  $script:MuxpmScript = Join-Path $script:RootDir 'muxpm.ps1'
+  $script:IsWin = ($env:OS -eq 'Windows_NT')
+  $script:PsExe = if ($script:IsWin) {
+    $p = Get-Command pwsh -ErrorAction SilentlyContinue
+    if ($p) { $p.Source } else { 'powershell.exe' }
+  } else {
+    (Get-Command pwsh).Source
+  }
+
+  function script:New-TestContext {
+    $id = [System.Guid]::NewGuid().ToString('N').Substring(0, 10)
+    $base = Join-Path ([System.IO.Path]::GetTempPath()) "muxpm-test-$id"
+    $state = Join-Path $base 'state'
+    $plugins = Join-Path $base 'plugins'
+    $loaded = Join-Path $base 'loaded.log'
+    New-Item -ItemType Directory -Force -Path $state | Out-Null
+
+    if ($script:IsWin) {
+      $mockPs1 = Join-Path $base 'mock-psmux.ps1'
+      $mockCmd = Join-Path $base 'mock-psmux.cmd'
+      @'
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$A)
+$st = $env:MOCK_STATE
+if ($A.Count -eq 0) { exit 0 }
+$cmd = $A[0]
+$rest = if ($A.Count -gt 1) { $A[1..($A.Count - 1)] } else { @() }
+switch ($cmd) {
+  'show-option' {
+    $opt = $rest[1]
+    $f = Join-Path $st $opt
+    if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw }
+  }
+  'show-options' {
+    $scope = $rest[0]
+    $f = Join-Path $st "options$scope"
+    if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f }
+  }
+  'set-option' {
+    Add-Content -LiteralPath (Join-Path $st 'calls.log') `
+      -Value "set-option $($rest[0]) $($rest[1])"
+  }
+  'source-file' {
+    Add-Content -LiteralPath (Join-Path $st 'calls.log') `
+      -Value "source-file $($rest[0]) $($rest[1])"
+  }
+  'bind-key' {
+    Add-Content -LiteralPath (Join-Path $st 'calls.log') `
+      -Value ("bind-key " + ($rest -join ' '))
+  }
+  'display-message' {
+    Add-Content -LiteralPath (Join-Path $st 'calls.log') `
+      -Value ("display-message " + ($rest -join ' '))
+  }
+}
+'@ | Set-Content -LiteralPath $mockPs1 -Encoding UTF8
+      $cmdBody = "@echo off`r`n`"$($script:PsExe)`" -NoProfile " +
+        "-ExecutionPolicy Bypass -File `"$mockPs1`" %*`r`n"
+      [System.IO.File]::WriteAllText($mockCmd, $cmdBody)
+      $mockBin = $mockCmd
+    } else {
+      $mockBin = Join-Path $base 'mock-psmux'
+      @'
+#!/bin/sh
+cmd="$1"; shift
+case "$cmd" in
+  show-option)
+    opt="$2"
+    [ -f "$MOCK_STATE/$opt" ] && cat "$MOCK_STATE/$opt"
+    ;;
+  show-options)
+    scope="$1"
+    [ -f "$MOCK_STATE/options$scope" ] && cat "$MOCK_STATE/options$scope"
+    ;;
+  set-option)
+    printf 'set-option %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
+    ;;
+  source-file)
+    printf 'source-file %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
+    ;;
+  bind-key)
+    printf 'bind-key %s\n' "$*" >> "$MOCK_STATE/calls.log"
+    ;;
+  display-message)
+    printf 'display-message %s\n' "$*" >> "$MOCK_STATE/calls.log"
+    ;;
+esac
+'@ | Set-Content -LiteralPath $mockBin -Encoding UTF8
+      & chmod +x $mockBin
+    }
+
+    return [PSCustomObject]@{
+      Base = $base
+      State = $state
+      Plugins = $plugins
+      Loaded = $loaded
+      MockBin = $mockBin
+    }
+  }
+
+  function script:Set-MuxOpt {
+    param($Ctx, [string]$Name, [string]$Value)
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $Ctx.State $Name), $Value, $utf8)
+  }
+
+  function script:To-FileUri {
+    param([string]$PathValue)
+    $norm = [System.IO.Path]::GetFullPath($PathValue).Replace('\', '/')
+    if (-not $norm.StartsWith('/')) { $norm = "/$norm" }
+    return "file://$norm"
+  }
+
+  function script:New-RemoteRepo {
+    param($Ctx, [string]$Owner, [string]$Repo)
+    $rdir = Join-Path (Join-Path (Join-Path $Ctx.Base 'remotes') $Owner) $Repo
+    New-Item -ItemType Directory -Force -Path $rdir | Out-Null
+    & git -C $rdir init -q -b main
+    & git -C $rdir config user.email 'test@example.com'
+    & git -C $rdir config user.name 'Test'
+    $psBody = "Add-Content -LiteralPath `$env:LOADED_LOG -Value 'loaded:$Owner/$Repo'`n"
+    Set-Content -LiteralPath (Join-Path $rdir 'plugin.ps1') -Value $psBody -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $rdir 'plugin.conf') `
+      -Value "# conf:$Owner/$Repo`n" -Encoding UTF8
+    & git -C $rdir add plugin.ps1 plugin.conf
+    & git -C $rdir commit -q -m 'v1'
+    & git -C $rdir tag v1.0
+    return $rdir
+  }
+
+  function script:New-LocalPlugin {
+    param($Ctx)
+    $ldir = Join-Path $Ctx.Base 'local-plugin'
+    New-Item -ItemType Directory -Force -Path $ldir | Out-Null
+    $psBody = "Add-Content -LiteralPath `$env:LOADED_LOG -Value 'loaded:local'`n"
+    Set-Content -LiteralPath (Join-Path $ldir 'local.ps1') -Value $psBody -Encoding UTF8
+    return $ldir
+  }
+
+  function script:Invoke-Muxpm {
+    param($Ctx, [string[]]$ArgsList, [hashtable]$ExtraEnv = @{})
+    $saved = @{}
+    $envMap = @{
+      MOCK_STATE = $Ctx.State
+      MUXPM_DIR = $Ctx.Plugins
+      LOADED_LOG = $Ctx.Loaded
+      MUXPM_MUX = $Ctx.MockBin
+      MUXPM_PS_EXE = $script:PsExe
+    }
+    foreach ($k in $ExtraEnv.Keys) { $envMap[$k] = $ExtraEnv[$k] }
+
+    foreach ($k in $envMap.Keys) {
+      $saved[$k] = [System.Environment]::GetEnvironmentVariable($k)
+      [System.Environment]::SetEnvironmentVariable($k, $envMap[$k])
+    }
+    try {
+      $prev = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      $out = & $script:PsExe -NoProfile -ExecutionPolicy Bypass `
+        -File $script:MuxpmScript @ArgsList 2>&1
+      $code = $LASTEXITCODE
+      $ErrorActionPreference = $prev
+      return [PSCustomObject]@{
+        ExitCode = $code
+        Output = ($out | Out-String)
+      }
+    } finally {
+      foreach ($k in $saved.Keys) {
+        [System.Environment]::SetEnvironmentVariable($k, $saved[$k])
+      }
+    }
+  }
+}
+
+Describe 'muxpm.ps1' {
+  BeforeEach {
+    $script:Ctx = New-TestContext
+  }
+
+  AfterEach {
+    if ($script:Ctx -and (Test-Path -LiteralPath $script:Ctx.Base)) {
+      Remove-Item -LiteralPath $script:Ctx.Base -Recurse -Force `
+        -ErrorAction SilentlyContinue
+    }
+  }
+
+  It 'passes PowerShell AST syntax check with zero parse errors' {
+    $tokens = $null
+    $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile(
+      $script:MuxpmScript, [ref]$tokens, [ref]$errors
+    )
+    $errors.Count | Should -Be 0
+  }
+
+  It 'prints help with --help and with no arguments' {
+    $r1 = Invoke-Muxpm $script:Ctx @('--help')
+    $r1.ExitCode | Should -Be 0
+    $r1.Output | Should -Match 'Commands:'
+
+    $r2 = Invoke-Muxpm $script:Ctx @()
+    $r2.ExitCode | Should -Be 0
+    $r2.Output | Should -Match 'Usage:'
+  }
+
+  It 'rejects unknown commands with non-zero exit' {
+    $r = Invoke-Muxpm $script:Ctx @('nonexistent-cmd')
+    $r.ExitCode | Should -Not -Be 0
+    $r.Output | Should -Match 'Unknown command:'
+  }
+
+  It 'setup installs locally into path with spaces and creates plugins dir' {
+    $dest = Join-Path $script:Ctx.Base 'My Folder With Spaces'
+    $r = Invoke-Muxpm $script:Ctx @('setup', $dest)
+    $r.ExitCode | Should -Be 0
+    Test-Path -LiteralPath (Join-Path $dest 'muxpm.ps1') | Should -BeTrue
+    Test-Path -LiteralPath (Join-Path $dest 'reset-theme.conf') | Should -BeTrue
+    Test-Path -LiteralPath $script:Ctx.Plugins | Should -BeTrue
+  }
+
+  It 'setup installs via iex pipe using MUXPM_BASE_URL' {
+    $dest = Join-Path $script:Ctx.Base 'piped-muxpm'
+    $baseUri = To-FileUri $script:RootDir
+    $scriptText = Get-Content -LiteralPath $script:MuxpmScript -Raw
+    $savedHome = $env:MUXPM_HOME
+    $savedDir = $env:MUXPM_DIR
+    $savedUrl = $env:MUXPM_BASE_URL
+    $env:MUXPM_HOME = $dest
+    $env:MUXPM_DIR = $script:Ctx.Plugins
+    $env:MUXPM_BASE_URL = $baseUri
+    try {
+      $src = $script:MuxpmScript
+      $code = "Invoke-Expression ([System.IO.File]::ReadAllText('$src'))"
+      & $script:PsExe -NoProfile -ExecutionPolicy Bypass -Command $code | Out-Null
+      $LASTEXITCODE | Should -Be 0
+    } finally {
+      $env:MUXPM_HOME = $savedHome
+      $env:MUXPM_DIR = $savedDir
+      $env:MUXPM_BASE_URL = $savedUrl
+    }
+    Test-Path -LiteralPath (Join-Path $dest 'muxpm.ps1') | Should -BeTrue
+    Test-Path -LiteralPath (Join-Path $dest 'reset-theme.conf') | Should -BeTrue
+  }
+
+  It 'setup auto-detects XDG psmux config without creating ghost ~/.psmux' {
+    $fakeHome = Join-Path $script:Ctx.Base 'xdg-home'
+    $xdgPsmux = Join-Path (Join-Path $fakeHome '.config') 'psmux'
+    New-Item -ItemType Directory -Force -Path $xdgPsmux | Out-Null
+    Set-Content -LiteralPath (Join-Path $xdgPsmux 'psmux.conf') -Value ''
+
+    $r = Invoke-Muxpm $script:Ctx @('setup') @{
+      MUXPM_DIR = $null
+      MUXPM_HOME = $null
+      USERPROFILE = $fakeHome
+      XDG_CONFIG_HOME = (Join-Path $fakeHome '.config')
+    }
+    $r.ExitCode | Should -Be 0
+    Test-Path -LiteralPath (Join-Path (Join-Path $xdgPsmux 'muxpm') 'muxpm.ps1') |
+      Should -BeTrue
+    Test-Path -LiteralPath (Join-Path $xdgPsmux 'plugins') | Should -BeTrue
+    Test-Path -LiteralPath (Join-Path $fakeHome '.psmux') | Should -BeFalse
+  }
+
+  It 'install clones colliding repo names, pins #tag, and loads plugin.conf + *.ps1' {
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    $rB = New-RemoteRepo $script:Ctx 'beta' 'psmux'
+    $specA = (To-FileUri $rA) + '#v1.0'
+    $specB = To-FileUri $rB
+    Set-MuxOpt $script:Ctx '@plugins' "$specA $specB "
+
+    $r = Invoke-Muxpm $script:Ctx @('install')
+    $r.ExitCode | Should -Be 0
+    Test-Path -LiteralPath (Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'psmux') |
+      Should -BeTrue
+    Test-Path -LiteralPath (Join-Path (Join-Path $script:Ctx.Plugins 'beta') 'psmux') |
+      Should -BeTrue
+
+    $loaded = Get-Content -LiteralPath $script:Ctx.Loaded -Raw
+    $loaded | Should -Match 'loaded:alpha/psmux'
+    $loaded | Should -Match 'loaded:beta/psmux'
+
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log') -Raw
+    $calls | Should -Match 'source-file -q .*alpha[\\/]psmux[\\/]plugin\.conf'
+    $calls | Should -Match 'source-file -q .*beta[\\/]psmux[\\/]plugin\.conf'
+  }
+
+  It 'install loads local plugins without touching git' {
+    $localDir = New-LocalPlugin $script:Ctx
+    Set-MuxOpt $script:Ctx '@plugins' "$localDir "
+
+    $r = Invoke-Muxpm $script:Ctx @('install')
+    $r.ExitCode | Should -Be 0
+    $r.Output | Should -Match '\[local\]'
+    (Get-Content -LiteralPath $script:Ctx.Loaded -Raw) | Should -Match 'loaded:local'
+  }
+
+  It 'install fails cleanly on invalid plugin spec' {
+    Set-MuxOpt $script:Ctx '@plugins' 'not-a-valid-spec '
+    $r = Invoke-Muxpm $script:Ctx @('install')
+    $r.ExitCode | Should -Not -Be 0
+    $r.Output | Should -Match 'invalid plugin spec'
+  }
+
+  It 'list reports missing, installed, and local plugin states' {
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    $localDir = New-LocalPlugin $script:Ctx
+    Set-MuxOpt $script:Ctx '@plugins' "$((To-FileUri $rA))#v1.0 $localDir "
+
+    $r1 = Invoke-Muxpm $script:Ctx @('list')
+    $r1.ExitCode | Should -Be 0
+    $r1.Output | Should -Match '\[missing\].*alpha/psmux \(v1\.0\)'
+    $r1.Output | Should -Match '\[local\]'
+
+    [void](Invoke-Muxpm $script:Ctx @('install'))
+    $r2 = Invoke-Muxpm $script:Ctx @('list')
+    $r2.ExitCode | Should -Be 0
+    $r2.Output | Should -Match '\[installed\].*alpha/psmux \(v1\.0\)'
+  }
+
+  It 'init binds default keys with ExecutionPolicy Bypass and loads plugins' {
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rA) "
+    [void](Invoke-Muxpm $script:Ctx @('install'))
+    Remove-Item -LiteralPath $script:Ctx.Loaded -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $script:Ctx.State 'calls.log') `
+      -Force -ErrorAction SilentlyContinue
+
+    $r = Invoke-Muxpm $script:Ctx @('init')
+    $r.ExitCode | Should -Be 0
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log') -Raw
+    $calls | Should -Match 'bind-key -T prefix I run-shell .*-ExecutionPolicy Bypass'
+    $calls | Should -Match 'bind-key -T prefix U run-shell .*-ExecutionPolicy Bypass'
+    $calls | Should -Match 'bind-key -T prefix M-u run-shell .*-ExecutionPolicy Bypass'
+    $loaded = Get-Content -LiteralPath $script:Ctx.Loaded -Raw
+    $loaded | Should -Match 'loaded:alpha/psmux'
+  }
+
+  It 'init binds display-popup when @muxpm_popup is on and honors @muxpm_sync_key' {
+    Set-MuxOpt $script:Ctx '@muxpm_popup' 'on'
+    Set-MuxOpt $script:Ctx '@muxpm_sync_key' 'M-s'
+
+    $r = Invoke-Muxpm $script:Ctx @('init')
+    $r.ExitCode | Should -Be 0
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log') -Raw
+    $calls | Should -Match 'bind-key -T prefix I display-popup'
+    $calls | Should -Match 'bind-key -T prefix M-s display-popup'
+  }
+
+  It 'init auto-installs missing plugins when @muxpm_auto_install is on' {
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    Set-MuxOpt $script:Ctx '@muxpm_auto_install' 'on'
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rA) "
+
+    $r = Invoke-Muxpm $script:Ctx @('init')
+    $r.ExitCode | Should -Be 0
+    Test-Path -LiteralPath (Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'psmux') |
+      Should -BeTrue
+    $loaded = Get-Content -LiteralPath $script:Ctx.Loaded -Raw
+    $loaded | Should -Match 'loaded:alpha/psmux'
+  }
+
+  It 'update transitions from detached #tag back to remote default HEAD' {
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    Set-MuxOpt $script:Ctx '@plugins' "$((To-FileUri $rA))#v1.0 "
+    [void](Invoke-Muxpm $script:Ctx @('install'))
+
+    Add-Content -LiteralPath (Join-Path $rA 'plugin.ps1') -Value '# v2'
+    & git -C $rA commit -q -am 'v2'
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rA) "
+
+    $r = Invoke-Muxpm $script:Ctx @('update')
+    $r.ExitCode | Should -Be 0
+    $alphaDir = Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'psmux'
+    $installedFile = Join-Path $alphaDir 'plugin.ps1'
+    (Get-Content -LiteralPath $installedFile -Raw) | Should -Match '# v2'
+  }
+
+  It 'clean removes unused <owner>/<repo> git repos, preserves local and level-1 dirs' {
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    $rB = New-RemoteRepo $script:Ctx 'beta' 'psmux'
+    $localDir = New-LocalPlugin $script:Ctx
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rA) $(To-FileUri $rB) $localDir "
+    [void](Invoke-Muxpm $script:Ctx @('install'))
+
+    $legacy = Join-Path (Join-Path $script:Ctx.Plugins 'legacy-ppm') '.git'
+    New-Item -ItemType Directory -Force -Path $legacy | Out-Null
+
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rA) $localDir "
+    $r = Invoke-Muxpm $script:Ctx @('clean')
+    $r.ExitCode | Should -Be 0
+    Test-Path -LiteralPath (Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'psmux') |
+      Should -BeTrue
+    Test-Path -LiteralPath (Join-Path (Join-Path $script:Ctx.Plugins 'beta') 'psmux') |
+      Should -BeFalse
+    Test-Path -LiteralPath (Join-Path $script:Ctx.Plugins 'beta') | Should -BeFalse
+    Test-Path -LiteralPath $localDir | Should -BeTrue
+    Test-Path -LiteralPath $legacy | Should -BeTrue
+  }
+
+  It 'sync installs missing, updates active, and cleans removed plugins' {
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    $rB = New-RemoteRepo $script:Ctx 'beta' 'psmux'
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rB) "
+    [void](Invoke-Muxpm $script:Ctx @('install'))
+
+    Add-Content -LiteralPath (Join-Path $rA 'plugin.ps1') -Value '# alpha v2'
+    & git -C $rA commit -q -am 'v2'
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rA) "
+
+    $r = Invoke-Muxpm $script:Ctx @('sync')
+    $r.ExitCode | Should -Be 0
+    $alphaDir = Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'psmux'
+    $installedFile = Join-Path $alphaDir 'plugin.ps1'
+    (Get-Content -LiteralPath $installedFile -Raw) | Should -Match '# alpha v2'
+    Test-Path -LiteralPath (Join-Path (Join-Path $script:Ctx.Plugins 'beta') 'psmux') |
+      Should -BeFalse
+  }
+
+  It 'lock & restore refused when flag off, and save/restore SHAs when flag on' {
+    $rOff1 = Invoke-Muxpm $script:Ctx @('lock')
+    $rOff1.ExitCode | Should -Not -Be 0
+    $rOff1.Output | Should -Match 'disabled'
+
+    $rOff2 = Invoke-Muxpm $script:Ctx @('restore')
+    $rOff2.ExitCode | Should -Not -Be 0
+    $rOff2.Output | Should -Match 'disabled'
+
+    $rA = New-RemoteRepo $script:Ctx 'alpha' 'psmux'
+    Set-MuxOpt $script:Ctx '@muxpm_lock' 'on'
+    Set-MuxOpt $script:Ctx '@plugins' "$((To-FileUri $rA))#v1.0 "
+    [void](Invoke-Muxpm $script:Ctx @('install'))
+
+    $installedDir = Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'psmux'
+    $v1Sha = (& git -C $installedDir rev-parse HEAD).Trim()
+
+    $rLock = Invoke-Muxpm $script:Ctx @('lock')
+    $rLock.ExitCode | Should -Be 0
+    (Get-Content -LiteralPath (Join-Path $script:Ctx.Plugins 'muxpm.lock') -Raw) |
+      Should -Match "alpha/psmux $v1Sha"
+
+    Add-Content -LiteralPath (Join-Path $rA 'plugin.ps1') -Value '# v2'
+    & git -C $rA commit -q -am 'v2'
+    Set-MuxOpt $script:Ctx '@plugins' "$(To-FileUri $rA) "
+    [void](Invoke-Muxpm $script:Ctx @('update'))
+    (& git -C $installedDir rev-parse HEAD).Trim() | Should -Not -Be $v1Sha
+
+    $rRest = Invoke-Muxpm $script:Ctx @('restore')
+    $rRest.ExitCode | Should -Be 0
+    (& git -C $installedDir rev-parse HEAD).Trim() | Should -Be $v1Sha
+  }
+
+  It 'reset-theme sources reset-theme.conf and clears @* except @muxpm_* and keep' {
+    Set-MuxOpt $script:Ctx '@muxpm_keep' '@continuum-* @custom_keep'
+    @(
+      'prefix C-s'
+      '@muxpm_dir ~/.psmux/plugins'
+      '@muxpm_keep "@continuum-* @custom_keep"'
+      '@continuum-save-interval 15'
+      '@custom_keep yes'
+      '@catppuccin_flavor mocha'
+      '@any_theme_var 123'
+    ) | Set-Content -LiteralPath (Join-Path $script:Ctx.State 'options-g') -Encoding UTF8
+    @(
+      'mode-keys vi'
+      '@win_theme_var 1'
+    ) | Set-Content -LiteralPath (Join-Path $script:Ctx.State 'options-wg') -Encoding UTF8
+
+    $r = Invoke-Muxpm $script:Ctx @('reset-theme')
+    $r.ExitCode | Should -Be 0
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log') -Raw
+    $calls | Should -Match 'source-file -q .*reset-theme\.conf'
+    $calls | Should -Match 'set-option -guq @catppuccin_flavor'
+    $calls | Should -Match 'set-option -guq @any_theme_var'
+    $calls | Should -Match 'set-option -wguq @win_theme_var'
+    $calls | Should -Not -Match '@muxpm_dir'
+    $calls | Should -Not -Match '@muxpm_keep'
+    $calls | Should -Not -Match '@continuum-save-interval'
+    $calls | Should -Not -Match '@custom_keep'
+    $calls | Should -Not -Match 'prefix'
+  }
+}

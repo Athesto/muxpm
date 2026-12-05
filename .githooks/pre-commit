@@ -1,0 +1,88 @@
+#!/bin/sh
+# Pre-commit hook for muxpm (pure POSIX sh, zero external dependencies).
+# Checks staged *.sh, *.conf, *.bats, *.ps1, and .githooks/*:
+#   - Max 90 characters per line
+#   - No leading tab indentation
+#   - POSIX sh syntax (sh -n) and shellcheck for shell scripts
+set -eu
+
+MAX_LINE_LENGTH=90
+TAB=$(printf '\t')
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf -- "$TMP_DIR"' EXIT
+
+_check_lines() {
+  display_path="$1"
+  src_file="$2"
+  line_no=0
+  line_err=0
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    line_no=$((line_no + 1))
+
+    if [ "${#line}" -gt "$MAX_LINE_LENGTH" ]; then
+      printf '%s:%d: line exceeds %d chars (%d)\n' \
+        "$display_path" "$line_no" "$MAX_LINE_LENGTH" "${#line}" >&2
+      line_err=1
+    fi
+
+    case "$line" in
+      "${TAB}"*)
+        printf '%s:%d: tab indentation is not allowed (use 2 spaces)\n' \
+          "$display_path" "$line_no" >&2
+        line_err=1
+        ;;
+    esac
+  done < "$src_file"
+
+  return "$line_err"
+}
+
+_check_shell() {
+  display_path="$1"
+  src_file="$2"
+  sh_err=0
+
+  if ! sh -n "$src_file"; then
+    printf '%s: POSIX sh syntax check failed\n' "$display_path" >&2
+    sh_err=1
+  fi
+
+  command -v shellcheck >/dev/null 2>&1 || return "$sh_err"
+
+  if ! shellcheck "$src_file"; then
+    printf '%s: shellcheck failed\n' "$display_path" >&2
+    sh_err=1
+  fi
+
+  return "$sh_err"
+}
+
+main() {
+  failed=0
+  staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
+  [ -n "$staged_files" ] || exit 0
+
+  tmp_file="$TMP_DIR/staged"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+
+    case "$file" in
+      *.sh|.githooks/*)
+        git show ":$file" > "$tmp_file"
+        _check_lines "$file" "$tmp_file" || failed=1
+        _check_shell "$file" "$tmp_file" || failed=1
+        ;;
+      *.conf|*.bats|*.ps1)
+        git show ":$file" > "$tmp_file"
+        _check_lines "$file" "$tmp_file" || failed=1
+        ;;
+    esac
+  done <<EOF
+$staged_files
+EOF
+
+  exit "$failed"
+}
+
+main "$@"

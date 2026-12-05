@@ -1,0 +1,763 @@
+#!/bin/sh
+# muxpm.sh - Layer 2 for Unix (pure POSIX sh, zero awk/sed/grep)
+# Only implements operations where tmux has no native primitive (loops / git).
+set -eu
+
+#----------------------------------------------------------------------------------------
+# METADATA AND HELP
+#----------------------------------------------------------------------------------------
+
+PROGRAM=$(basename -- "$0")
+DEFAULT_ARG='--help'
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+MUX_BIN="${MUXPM_MUX:-tmux}"
+BASE_URL="${MUXPM_BASE_URL:-https://athesto.github.io/muxpm}"
+export GIT_TERMINAL_PROMPT=0
+
+_print_help() {
+  cat <<EOF
+Usage: ./${PROGRAM} [command [args...]]
+       ./${PROGRAM} --help
+
+Minimal, zero-dependency plugin and theme manager for tmux.
+
+Commands:
+  setup [dir]      Install muxpm.sh and reset-theme.conf (default: ~/.tmux/muxpm)
+  reset-theme      Reset visual mux options and clean user @-options
+  init             Bind management keys and load installed plugins from @plugins
+  install          Clone missing plugins declared in @plugins
+  update           Update installed plugins (supports #ref changes and HEAD)
+  clean            Remove unused <owner>/<repo> plugins not in @plugins
+  sync             Run install, update, and clean in sequence
+  list             Show declared plugins, target directories, and status
+  lock             Write commit SHAs to lockfile (requires @muxpm_lock on)
+  restore          Checkout locked SHAs from lockfile (requires @muxpm_lock on)
+
+Options:
+  -h, --help       Show this help and exit
+
+Tmux Options:
+  @plugins                 Space/newline-separated plugin specs (use set-option -ag)
+  @muxpm_dir             Plugins directory (default: ~/.tmux/plugins)
+  @muxpm_keep            Space-separated @-option globs preserved by reset-theme
+  @muxpm_install_key     Prefix key for install (default: I)
+  @muxpm_update_key      Prefix key for update  (default: U)
+  @muxpm_clean_key       Prefix key for clean   (default: M-u)
+  @muxpm_sync_key        Prefix key for sync    (default: unset)
+
+Feature Flags (all default: off):
+  @muxpm_lock            Enable lock/restore commands (on|off)
+  @muxpm_lockfile        Lockfile path (default: <plugins_dir>/muxpm.lock)
+  @muxpm_auto_install    Auto-install missing plugins during init (on|off)
+  @muxpm_popup           Run keybound commands inside display-popup (on|off)
+
+Environment:
+  MUXPM_MUX              Multiplexer binary to invoke (default: tmux)
+  MUXPM_HOME             Target directory for setup (default: ~/.tmux/muxpm)
+  MUXPM_DIR              Fallback plugins directory (default: ~/.tmux/plugins)
+  MUXPM_BASE_URL         Source base URL for setup downloads
+
+Examples:
+  curl -fsSL ${BASE_URL}/muxpm.sh | sh -s -- setup
+  ./${PROGRAM} reset-theme
+  ./${PROGRAM} init
+  ./${PROGRAM} sync
+  ./${PROGRAM} list
+EOF
+}
+
+#----------------------------------------------------------------------------------------
+# MAIN
+#----------------------------------------------------------------------------------------
+
+main() {
+  command="${1:-$DEFAULT_ARG}"
+  shift 1 2>/dev/null || true
+
+  case "$command" in
+    -h|--help|help) _print_help ;;
+    setup) setup "$@" ;;
+    reset-theme|reset) reset_theme "$@" ;;
+    init) init "$@" ;;
+    install) install "$@" ;;
+    update) update "$@" ;;
+    clean) clean "$@" ;;
+    sync) sync "$@" ;;
+    list) list "$@" ;;
+    lock) lock "$@" ;;
+    restore) restore "$@" ;;
+    *)
+      printf 'Unknown command: %s\n' "$command" >&2
+      exit 1
+      ;;
+  esac
+}
+
+#----------------------------------------------------------------------------------------
+# COMMANDS (top-down public interface)
+#----------------------------------------------------------------------------------------
+
+setup() {
+  default_home="$(_default_base_dir)/muxpm"
+  dest=$(_expand_tilde "${1:-${MUXPM_HOME:-$default_home}}")
+  dest="${dest%/}"
+  plugins_dir=$(_plugins_dir)
+
+  mkdir -p "$dest" "$plugins_dir"
+
+  if _has_local_files; then
+    _install_local_files "$dest"
+  else
+    _download "$BASE_URL/muxpm.sh" "$dest/muxpm.sh"
+    _download "$BASE_URL/reset-theme.conf" "$dest/reset-theme.conf"
+  fi
+
+  chmod +x "$dest/muxpm.sh"
+  printf 'muxpm installed in %s\n' "$dest"
+  printf 'plugins directory ready at %s\n' "$plugins_dir"
+}
+
+reset_theme() {
+  # Layer 1: native mux visual options reset (shared with psmux)
+  "$MUX_BIN" source-file -q "$SCRIPT_DIR/reset-theme.conf"
+  # Layer 2: generic user options (@*) cleanup (requires loop)
+  _reset_user_options
+}
+
+init() {
+  _bind_keys
+  if _flag_enabled "@muxpm_auto_install" && _has_missing_plugins; then
+    install >/dev/null 2>&1 || true
+    return 0
+  fi
+  _source_all_plugins
+}
+
+install() {
+  plugins_dir=$(_plugins_dir)
+  plugins=$(_declared_plugins)
+
+  if [ -z "$plugins" ]; then
+    _notify "muxpm: no plugins declared in @plugins"
+    return 0
+  fi
+
+  mkdir -p "$plugins_dir"
+  installed=0
+  skipped=0
+  failed=0
+
+  set -f
+  for spec in $plugins; do
+    set +f
+    if ! _parse_spec "$spec"; then
+      failed=$((failed + 1))
+      set -f
+      continue
+    fi
+
+    if [ "$PARSED_TYPE" = "local" ]; then
+      printf '  [local] %s\n' "$PARSED_REL_DIR"
+      skipped=$((skipped + 1))
+      set -f
+      continue
+    fi
+
+    target="$plugins_dir/$PARSED_REL_DIR"
+    if _is_git_repo "$target"; then
+      printf '  [ok] %s\n' "$PARSED_REL_DIR"
+      skipped=$((skipped + 1))
+      set -f
+      continue
+    fi
+
+    mkdir -p "$(dirname -- "$target")"
+    printf '  [install] %s' "$PARSED_REL_DIR"
+    [ -n "$PARSED_REF" ] && printf ' (%s)' "$PARSED_REF"
+    printf '\n'
+
+    if _clone_plugin "$PARSED_URL" "$PARSED_REF" "$target"; then
+      installed=$((installed + 1))
+    else
+      failed=$((failed + 1))
+    fi
+    set -f
+  done
+  set +f
+
+  _source_all_plugins
+  _notify "muxpm install: $installed installed, $skipped ok, $failed failed"
+  [ "$failed" -eq 0 ]
+}
+
+update() {
+  plugins_dir=$(_plugins_dir)
+  plugins=$(_declared_plugins)
+
+  if [ -z "$plugins" ]; then
+    _notify "muxpm: no plugins declared in @plugins"
+    return 0
+  fi
+
+  updated=0
+  missing=0
+  failed=0
+
+  set -f
+  for spec in $plugins; do
+    set +f
+    if ! _parse_spec "$spec"; then
+      failed=$((failed + 1))
+      set -f
+      continue
+    fi
+
+    if [ "$PARSED_TYPE" = "local" ]; then
+      printf '  [local] %s\n' "$PARSED_REL_DIR"
+      set -f
+      continue
+    fi
+
+    target="$plugins_dir/$PARSED_REL_DIR"
+    if ! _is_git_repo "$target"; then
+      printf '  [missing] %s (run install first)\n' "$PARSED_REL_DIR"
+      missing=$((missing + 1))
+      set -f
+      continue
+    fi
+
+    printf '  [update] %s' "$PARSED_REL_DIR"
+    [ -n "$PARSED_REF" ] && printf ' (%s)' "$PARSED_REF"
+    printf '\n'
+
+    if _update_plugin "$target" "$PARSED_REF"; then
+      updated=$((updated + 1))
+    else
+      failed=$((failed + 1))
+    fi
+    set -f
+  done
+  set +f
+
+  _source_all_plugins
+  _notify "muxpm update: $updated updated, $missing missing, $failed failed"
+  [ "$failed" -eq 0 ]
+}
+
+clean() {
+  plugins_dir=$(_plugins_dir)
+  if [ ! -d "$plugins_dir" ]; then
+    _notify "muxpm clean: plugins directory does not exist"
+    return 0
+  fi
+
+  active_list=$(_active_git_rel_dirs)
+  removed=0
+
+  for owner_dir in "$plugins_dir"/*; do
+    [ -d "$owner_dir" ] || continue
+    owner_name=$(basename -- "$owner_dir")
+
+    for repo_dir in "$owner_dir"/*; do
+      [ -d "$repo_dir" ] || continue
+      _is_git_repo "$repo_dir" || continue
+
+      repo_name=$(basename -- "$repo_dir")
+      rel_dir="${owner_name}/${repo_name}"
+
+      case "$active_list" in
+        *" ${rel_dir} "*) continue ;;
+      esac
+
+      printf '  [remove] %s\n' "$rel_dir"
+      rm -rf -- "$repo_dir"
+      removed=$((removed + 1))
+    done
+
+    rmdir "$owner_dir" 2>/dev/null || true
+  done
+
+  _notify "muxpm clean: $removed removed"
+}
+
+sync() {
+  err=0
+  install || err=1
+  update || err=1
+  clean || err=1
+  return "$err"
+}
+
+list() {
+  plugins_dir=$(_plugins_dir)
+  plugins=$(_declared_plugins)
+
+  if [ -z "$plugins" ]; then
+    printf 'No plugins declared in @plugins\n'
+    return 0
+  fi
+
+  set -f
+  for spec in $plugins; do
+    set +f
+    if ! _parse_spec "$spec"; then
+      set -f
+      continue
+    fi
+
+    if [ "$PARSED_TYPE" = "local" ]; then
+      status="missing"
+      [ -d "$PARSED_REL_DIR" ] && status="local"
+      printf '%-11s %s\n' "[$status]" "$PARSED_REL_DIR"
+      set -f
+      continue
+    fi
+
+    status="missing"
+    _is_git_repo "$plugins_dir/$PARSED_REL_DIR" && status="installed"
+
+    if [ -n "$PARSED_REF" ]; then
+      printf '%-11s %s (%s)\n' "[$status]" "$PARSED_REL_DIR" "$PARSED_REF"
+    else
+      printf '%-11s %s\n' "[$status]" "$PARSED_REL_DIR"
+    fi
+    set -f
+  done
+  set +f
+}
+
+lock() {
+  if ! _flag_enabled "@muxpm_lock"; then
+    _notify "muxpm lock: disabled (set-option -g @muxpm_lock on)"
+    return 1
+  fi
+
+  plugins_dir=$(_plugins_dir)
+  lockfile=$(_lockfile_path "$plugins_dir")
+  plugins=$(_declared_plugins)
+
+  if [ -z "$plugins" ]; then
+    _notify "muxpm lock: no plugins declared in @plugins"
+    return 0
+  fi
+
+  mkdir -p "$(dirname -- "$lockfile")"
+  tmp_lock="${lockfile}.tmp.$$"
+  : > "$tmp_lock"
+  locked=0
+
+  set -f
+  for spec in $plugins; do
+    set +f
+    if ! _parse_spec "$spec"; then
+      set -f
+      continue
+    fi
+    if [ "$PARSED_TYPE" = "local" ]; then
+      set -f
+      continue
+    fi
+
+    target="$plugins_dir/$PARSED_REL_DIR"
+    if ! _is_git_repo "$target"; then
+      set -f
+      continue
+    fi
+
+    sha=$(git -C "$target" rev-parse HEAD 2>/dev/null || true)
+    if [ -n "$sha" ]; then
+      printf '%s %s\n' "$PARSED_REL_DIR" "$sha" >> "$tmp_lock"
+      locked=$((locked + 1))
+    fi
+    set -f
+  done
+  set +f
+
+  mv -f -- "$tmp_lock" "$lockfile"
+  _notify "muxpm lock: $locked plugins saved to $lockfile"
+}
+
+restore() {
+  if ! _flag_enabled "@muxpm_lock"; then
+    _notify "muxpm restore: disabled (set-option -g @muxpm_lock on)"
+    return 1
+  fi
+
+  plugins_dir=$(_plugins_dir)
+  lockfile=$(_lockfile_path "$plugins_dir")
+
+  if [ ! -f "$lockfile" ]; then
+    _notify "muxpm restore: lockfile not found ($lockfile)"
+    return 1
+  fi
+
+  restored=0
+  missing=0
+  failed=0
+
+  while IFS=' ' read -r rel_dir sha _rest; do
+    case "$rel_dir" in
+      ""|\#*) continue ;;
+    esac
+    [ -n "$sha" ] || continue
+
+    target="$plugins_dir/$rel_dir"
+    if ! _is_git_repo "$target"; then
+      printf '  [missing] %s (run install first)\n' "$rel_dir"
+      missing=$((missing + 1))
+      continue
+    fi
+
+    printf '  [restore] %s (%s)\n' "$rel_dir" "$sha"
+    if _checkout_sha "$target" "$sha"; then
+      restored=$((restored + 1))
+    else
+      failed=$((failed + 1))
+    fi
+  done < "$lockfile"
+
+  _source_all_plugins
+  _notify "muxpm restore: $restored restored, $missing missing, $failed failed"
+  [ "$failed" -eq 0 ]
+}
+
+#----------------------------------------------------------------------------------------
+# HELPERS (internal functions prefixed with _)
+#----------------------------------------------------------------------------------------
+
+_mux_option() {
+  "$MUX_BIN" show-option -gqv "$1" 2>/dev/null || true
+}
+
+_flag_enabled() {
+  val=$(_mux_option "$1")
+  case "$val" in
+    on|1|true|yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_notify() {
+  printf '%s\n' "$1"
+  "$MUX_BIN" display-message "$1" 2>/dev/null || true
+}
+
+_expand_tilde() {
+  p="$1"
+  case "$p" in
+    "~") printf '%s\n' "$HOME" ;;
+    "~"/*) printf '%s/%s\n' "$HOME" "${p#~/}" ;;
+    *) printf '%s\n' "$p" ;;
+  esac
+}
+
+_default_base_dir() {
+  xdg_tmux="${XDG_CONFIG_HOME:-$HOME/.config}/tmux"
+  if [ -f "$xdg_tmux/tmux.conf" ] && [ ! -f "$HOME/.tmux.conf" ]; then
+    printf '%s\n' "$xdg_tmux"
+    return
+  fi
+  printf '%s\n' "$HOME/.tmux"
+}
+
+_plugins_dir() {
+  dir=$(_mux_option "@muxpm_dir")
+  [ -n "$dir" ] || dir="${MUXPM_DIR:-$(_default_base_dir)/plugins}"
+  dir=$(_expand_tilde "$dir")
+  printf '%s\n' "${dir%/}"
+}
+
+_lockfile_path() {
+  plugins_dir="$1"
+  lf=$(_mux_option "@muxpm_lockfile")
+  [ -n "$lf" ] || lf="$plugins_dir/muxpm.lock"
+  _expand_tilde "$lf"
+}
+
+_declared_plugins() {
+  _mux_option "@plugins"
+}
+
+_is_git_repo() {
+  [ -d "$1/.git" ] || [ -f "$1/.git" ]
+}
+
+_has_local_files() {
+  [ -f "$SCRIPT_DIR/muxpm.sh" ] && [ -f "$SCRIPT_DIR/reset-theme.conf" ]
+}
+
+_install_local_files() {
+  dest="$1"
+  [ "$dest" = "$SCRIPT_DIR" ] && return 0
+  cp "$SCRIPT_DIR/muxpm.sh" "$dest/muxpm.sh"
+  cp "$SCRIPT_DIR/reset-theme.conf" "$dest/reset-theme.conf"
+}
+
+_download() {
+  url="$1"
+  out="$2"
+
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$url" -o "$out"
+    return
+  fi
+
+  if command -v wget >/dev/null 2>&1; then
+    wget -qO "$out" "$url"
+    return
+  fi
+
+  printf 'muxpm: curl or wget is required for setup\n' >&2
+  return 1
+}
+
+# Parses a plugin spec into global variables:
+#   PARSED_TYPE    "local" or "git"
+#   PARSED_URL     Git clone URL (empty for local)
+#   PARSED_REF     Optional branch or tag (empty if default/local)
+#   PARSED_REL_DIR Local path or collision-free <owner>/<repo>
+_parse_spec() {
+  spec="$1"
+  PARSED_TYPE="git"
+  PARSED_URL=""
+  PARSED_REF=""
+  PARSED_REL_DIR=""
+
+  case "$spec" in
+    "~"|"~"/*|/*|./*|../*)
+      PARSED_TYPE="local"
+      local_path=$(_expand_tilde "$spec")
+      PARSED_REL_DIR="${local_path%/}"
+      return 0
+      ;;
+  esac
+
+  case "$spec" in
+    *#*)
+      repo="${spec%%#*}"
+      PARSED_REF="${spec#*#}"
+      ;;
+    *)
+      repo="$spec"
+      ;;
+  esac
+
+  case "$repo" in
+    http://*|https://*|ssh://*|git://*)
+      PARSED_URL="$repo"
+      path_part="${repo#*://}"
+      path_part="${path_part#*/}"
+      ;;
+    file://*)
+      PARSED_URL="$repo"
+      path_part="${repo#file://}"
+      ;;
+    git@*:*/*)
+      PARSED_URL="$repo"
+      path_part="${repo#*:}"
+      ;;
+    */*)
+      PARSED_URL="https://github.com/${repo%.git}.git"
+      path_part="$repo"
+      ;;
+    *)
+      printf 'muxpm: invalid plugin spec: %s\n' "$spec" >&2
+      return 1
+      ;;
+  esac
+
+  path_part="${path_part%.git}"
+  path_part="${path_part%/}"
+  repo_name="${path_part##*/}"
+  parent_part="${path_part%/*}"
+  owner_name="${parent_part##*/}"
+
+  if [ -z "$owner_name" ] || [ -z "$repo_name" ] ||
+    [ "$owner_name" = "$path_part" ]; then
+    printf 'muxpm: invalid plugin spec: %s\n' "$spec" >&2
+    return 1
+  fi
+
+  PARSED_REL_DIR="${owner_name}/${repo_name}"
+}
+
+_active_git_rel_dirs() {
+  plugins=$(_declared_plugins)
+  active=""
+  set -f
+  for spec in $plugins; do
+    set +f
+    if _parse_spec "$spec" && [ "$PARSED_TYPE" = "git" ]; then
+      active="${active} ${PARSED_REL_DIR} "
+    fi
+    set -f
+  done
+  set +f
+  printf '%s\n' "$active"
+}
+
+_has_missing_plugins() {
+  plugins_dir=$(_plugins_dir)
+  plugins=$(_declared_plugins)
+  [ -n "$plugins" ] || return 1
+
+  set -f
+  for spec in $plugins; do
+    set +f
+    if ! _parse_spec "$spec" || [ "$PARSED_TYPE" = "local" ]; then
+      set -f
+      continue
+    fi
+    if ! _is_git_repo "$plugins_dir/$PARSED_REL_DIR"; then
+      return 0
+    fi
+    set -f
+  done
+  set +f
+  return 1
+}
+
+_is_kept() {
+  opt="$1"
+  keep="$2"
+
+  set -f
+  for pat in $keep; do
+    # shellcheck disable=SC2254
+    case "$opt" in
+      $pat)
+        set +f
+        return 0
+        ;;
+    esac
+  done
+  set +f
+  return 1
+}
+
+_reset_user_options_scope() {
+  scope="$1"
+  keep="$2"
+
+  "$MUX_BIN" show-options "$scope" 2>/dev/null | while IFS= read -r line; do
+    opt="${line%% *}"
+    case "$opt" in
+      @muxpm_*) continue ;;
+      @*) ;;
+      *) continue ;;
+    esac
+    _is_kept "$opt" "$keep" && continue
+    "$MUX_BIN" set-option "${scope}uq" "$opt"
+  done
+}
+
+_reset_user_options() {
+  keep=$(_mux_option "@muxpm_keep")
+  _reset_user_options_scope "-g" "$keep"
+  _reset_user_options_scope "-wg" "$keep"
+}
+
+_bind_action() {
+  key="$1"
+  action="$2"
+  self="$SCRIPT_DIR/$PROGRAM"
+
+  if _flag_enabled "@muxpm_popup"; then
+    popup_cmd="'$self' $action; printf '\nPress Enter to close...'; read -r _"
+    "$MUX_BIN" bind-key -T prefix "$key" \
+      display-popup -E -w 80% -h 60% "sh -c \"$popup_cmd\""
+    return
+  fi
+
+  "$MUX_BIN" bind-key -T prefix "$key" run-shell "'$self' $action"
+}
+
+_bind_keys() {
+  install_key=$(_mux_option "@muxpm_install_key")
+  update_key=$(_mux_option "@muxpm_update_key")
+  clean_key=$(_mux_option "@muxpm_clean_key")
+  sync_key=$(_mux_option "@muxpm_sync_key")
+
+  [ -n "$install_key" ] || install_key="I"
+  [ -n "$update_key" ] || update_key="U"
+  [ -n "$clean_key" ] || clean_key="M-u"
+
+  _bind_action "$install_key" "install"
+  _bind_action "$update_key" "update"
+  _bind_action "$clean_key" "clean"
+  [ -n "$sync_key" ] && _bind_action "$sync_key" "sync"
+  return 0
+}
+
+_source_plugin_dir() {
+  plugin_dir="$1"
+  [ -d "$plugin_dir" ] || return 0
+
+  for entry in "$plugin_dir"/*.tmux; do
+    [ -f "$entry" ] || continue
+    [ -x "$entry" ] || continue
+    "$entry" >/dev/null 2>&1 || true
+  done
+}
+
+_source_all_plugins() {
+  plugins_dir=$(_plugins_dir)
+  plugins=$(_declared_plugins)
+  [ -n "$plugins" ] || return 0
+
+  set -f
+  for spec in $plugins; do
+    set +f
+    if ! _parse_spec "$spec"; then
+      set -f
+      continue
+    fi
+    if [ "$PARSED_TYPE" = "local" ]; then
+      _source_plugin_dir "$PARSED_REL_DIR"
+    else
+      _source_plugin_dir "$plugins_dir/$PARSED_REL_DIR"
+    fi
+    set -f
+  done
+  set +f
+}
+
+_clone_plugin() {
+  url="$1"
+  ref="$2"
+  target="$3"
+
+  if [ -n "$ref" ]; then
+    git -c advice.detachedHead=false clone --depth 1 \
+      --branch "$ref" --single-branch --recursive "$url" "$target"
+    return
+  fi
+
+  git clone --depth 1 --single-branch --recursive "$url" "$target"
+}
+
+_update_plugin() {
+  target="$1"
+  ref="$2"
+  fetch_ref="${ref:-HEAD}"
+
+  git -C "$target" fetch --depth 1 origin "$fetch_ref" &&
+    git -C "$target" checkout -q FETCH_HEAD &&
+    git -C "$target" submodule update --init --recursive --depth 1
+}
+
+_checkout_sha() {
+  target="$1"
+  sha="$2"
+
+  git -C "$target" checkout -q "$sha" 2>/dev/null && return 0
+  git -C "$target" fetch --depth 1 origin "$sha" 2>/dev/null ||
+    git -C "$target" fetch origin
+  git -C "$target" checkout -q "$sha"
+}
+
+#----------------------------------------------------------------------------------------
+# ENTRYPOINT
+#----------------------------------------------------------------------------------------
+
+main "$@"

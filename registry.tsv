@@ -1,0 +1,21 @@
+repo	ref	category	mux	stars	pushed_at	pick	archived
+tmux-plugins/tmux-resurrect		sessions	tmux	13163	2024-08-13	1	0
+christoomey/vim-tmux-navigator		navigation	tmux	6325	2026-11-18	0	0
+tmux-plugins/tmux-continuum		sessions	tmux	4116	2024-08-02	0	0
+catppuccin/tmux	v2.1.3	theme	tmux	3226	2026-10-15	1	0
+tmux-plugins/tmux-yank		utility	tmux	3126	2024-03-24	0	0
+tmux-plugins/tmux-sensible		utility	tmux	2240	2024-04-16	0	0
+sainnhe/tmux-fzf		navigation	tmux	1528	2026-11-21	1	0
+omerxx/tmux-sessionx		sessions	tmux	1413	2026-10-21	0	0
+nordtheme/tmux		theme	tmux	1210	2024-04-07	0	0
+laktak/extrakto		utility	tmux	1162	2026-03-02	0	0
+fcsonline/tmux-thumbs		utility	tmux	1105	2024-04-20	0	0
+dracula/tmux		theme	tmux	862	2026-10-14	0	0
+wfxr/tmux-fzf-url		utility	tmux	744	2026-08-13	1	0
+egel/tmux-gruvbox		theme	tmux	703	2026-12-01	0	0
+janoamaral/tokyo-night-tmux		theme	tmux	583	2026-08-15	0	0
+jaclu/tmux-menus		utility	tmux	549	2026-12-02	0	0
+alexwforsythe/tmux-which-key		navigation	tmux	333	2026-05-18	1	0
+rose-pine/tmux		theme	tmux	285	2026-11-03	0	0
+Nybkox/tmux-kanagawa		theme	tmux	146	2026-09-12	0	0
+psmux/psmux-plugins		utility	psmux	42	2026-11-08	0	0
