@@ -53,7 +53,7 @@ Enforced by `.editorconfig`, `.gitattributes`, `.githooks/pre-commit`, and `.git
 - `src/muxpm.ps1` + `tests/muxpm.Tests.ps1` — Windows/`psmux` implementation + 21 Pester v5 tests (incl. AST check, `--version`, `self-update`, spaces, `iex` pipe, `plugin.conf` + `*.ps1`).
 - `src/reset-theme.conf` — Shared Layer 1 visual reset.
 - `website/index.html` + `website/registry.json` — Trilingual (`ES | EN | PT`) landing page and curated 20-plugin catalog.
-- `scripts/update-registry.py` + `.github/workflows/pages.yml` — Compiles `_site/` (fetching live GitHub stars + self-repo stars, generating `registry.js`/`registry.tsv` without bot git commits, and publishing `muxpm.sh`, `muxpm.ps1`, `reset-theme.conf`, `VERSION` at the Pages root).
+- `scripts/tasks.py` + `scripts/update-registry.py` + `.github/workflows/pages.yml` — Compiles `_site/` (fetching live GitHub stars + self-repo stars on push and weekly Mondays `06:00 UTC`, generating `registry.js`/`registry.tsv` without bot git commits, and publishing `muxpm.sh`, `muxpm.ps1`, `reset-theme.conf`, `VERSION` at the Pages root).
 
 ```sh
 just lint          # 90-col guard, no tabs, VERSION sync, sh -n, shellcheck
@@ -62,3 +62,27 @@ just build         # assemble _site/ offline
 just build-online  # assemble _site/ refreshing live GitHub stars
 just bump 0.2.0    # update VERSION, src/muxpm.sh, and src/muxpm.ps1 atomically
 ```
+
+---
+
+## 6. TODO / Próximos pasos
+
+### Código, aprendizaje y pruebas reales
+- [ ] **Explicar el código función por función al autor**, con foco especial en la arquitectura de las pruebas (`tests/muxpm.bats` con mock POSIX `tmux` + repos `file://`, y `tests/muxpm.Tests.ps1` en Pester v5 con mock `.ps1` in-process, rutas con espacios y `iex` pipe).
+- [ ] **Probar en Windows real con `psmux`**: validar `irm https://athesto.github.io/muxpm/muxpm.ps1 | iex`, `~/.psmux.conf`, `<prefix> I`/`U`/`M-u`, `reset-theme` y `self-update` tanto en Windows PowerShell 5.1 como en `pwsh` 7.
+
+### Documentación visual (README)
+- [ ] **Crear animaciones / GIFs para `README.md`** (con `vhs` o `asciinema`):
+  - Instalación en 1 comando (`setup`) + carga/instalación en `display-popup`.
+  - Cambio de tema en vivo (`catppuccin` → `gruvbox` → `vanilla`) con `reset-theme` sin residuos en la 1.ª recarga (`<prefix> R`).
+
+### Listas oficiales y PRs
+- [ ] **Pull Request en `rothgar/awesome-tmux`** (sección de plugin managers).
+- [ ] Revisar si aplica contribuir/mencionar en **`tmux-plugins/list`** y en discusiones del ecosistema **`psmux`** (`psmux/psmux`, `psmux/psmux-plugins`).
+
+### Promoción, foros y creadores de contenido
+- [ ] **Foros y redes técnicas:**
+  - **Reddit:** `r/tmux`, `r/commandline`, `r/unixporn`, `r/dotfiles`, `r/PowerShell` (ángulo Windows + `psmux`).
+  - **Discord:** servidores de `tmux`, `psmux`, Neovim, dotfiles y comunidades dev en español.
+  - **Comunidades LATAM:** publicar y abrir hilo en **Platzi** y **Código Facilito** (y opcionalmente Dev.to / Show HN).
+- [ ] **Mensaje a creadores de contenido:** redactar mensaje corto y concreto (con GIF + problema real que resuelve frente a TPM/PPM) para creadores de terminal/Vim/tmux en inglés y español (p. ej. Typecraft, Dreams of Autonomy, Josean Martinez, Omerxx, Gentleman Programming, etc.).
