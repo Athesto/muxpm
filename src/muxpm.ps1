@@ -186,6 +186,8 @@ function Invoke-ResetTheme {
 
 function Invoke-Init {
   _Bind-Keys
+  _Register-CommandAlias
+  _Register-CompatAliases
   if ((_Flag-Enabled '@muxpm_auto_install') -and (_Has-MissingPlugins)) {
     [void](Invoke-Install)
     return 0
@@ -945,17 +947,20 @@ function _Reset-UserOptions {
   _Reset-UserOptionsScope -Scope '-wg' -KeepPatterns $keep
 }
 
+function _Self-ScriptPath {
+  if ($script:ScriptPath) {
+    return [System.IO.Path]::GetFullPath($script:ScriptPath)
+  }
+  return (Join-Path (Join-Path (_Default-BaseDir) 'muxpm') 'muxpm.ps1')
+}
+
 function _Bind-Action {
   param(
     [string]$Key,
     [string]$Action
   )
   $psExe = _Resolve-PowerShellExe
-  $self = if ($script:ScriptPath) {
-    [System.IO.Path]::GetFullPath($script:ScriptPath)
-  } else {
-    Join-Path (Join-Path (_Default-BaseDir) 'muxpm') 'muxpm.ps1'
-  }
+  $self = _Self-ScriptPath
   $runCmd = "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$self`" $Action"
 
   if (_Flag-Enabled '@muxpm_popup') {
@@ -987,6 +992,75 @@ function _Bind-Keys {
   _Bind-Action -Key $cleanKey -Action 'clean'
   if (-not [string]::IsNullOrWhiteSpace($syncKey)) {
     _Bind-Action -Key $syncKey -Action 'sync'
+  }
+}
+
+function _Supports-RunShellArgs {
+  $ver = ((_Invoke-Mux @('-V')) -join "`n").Trim()
+  if ($ver -match '^tmux (master|next-)') { return $true }
+  if ($ver -match '^tmux (\d+)\.(\d+)') {
+    $maj = [int]$Matches[1]
+    $min = [int]$Matches[2]
+    return ($maj -gt 3 -or ($maj -eq 3 -and $min -ge 7))
+  }
+  return $false
+}
+
+function _Find-AliasIndex {
+  param([string]$Name)
+  $lines = @(_Invoke-Mux @('show-options', '-s', 'command-alias'))
+  foreach ($line in $lines) {
+    if ($line -match '^command-alias\[(\d+)\]\s+"?([^=]+)=') {
+      if ($Matches[2] -eq $Name) { return $Matches[1] }
+    }
+  }
+  return ''
+}
+
+function _Set-CommandAlias {
+  param(
+    [string]$Name,
+    [string]$Target
+  )
+  $idx = _Find-AliasIndex -Name $Name
+  if (-not [string]::IsNullOrEmpty($idx)) {
+    _Invoke-Mux @('set-option', '-sq', "command-alias[$idx]", "$Name=$Target") |
+      Out-Null
+    return
+  }
+  _Invoke-Mux @('set-option', '-saq', 'command-alias', "$Name=$Target") | Out-Null
+}
+
+function _Alias-Target {
+  param([string]$ArgsText)
+  $psExe = _Resolve-PowerShellExe
+  $self = _Self-ScriptPath
+  if (_Flag-Enabled '@muxpm_popup') {
+    $run = "& `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$self`" $ArgsText"
+    $pop = "$run; [Console]::WriteLine(''); [void](Read-Host 'Press Enter to close')"
+    $popCmd = "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -Command `"$pop`""
+    return "display-popup -E -w 80% -h 60% `"$popCmd`""
+  }
+  $runCmd = "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$self`" $ArgsText"
+  return "run-shell '$runCmd'"
+}
+
+# Core command alias: <prefix>:muxpm <cmd> (when multiplexer supports #{q:1}).
+function _Register-CommandAlias {
+  if (-not (_Supports-RunShellArgs)) { return }
+  $psExe = _Resolve-PowerShellExe
+  $self = _Self-ScriptPath
+  $cmd = "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$self`" #{q:1} #{q:2}"
+  _Set-CommandAlias -Name 'muxpm' -Target "run-shell '$cmd'"
+}
+
+# Compatibility adapter: <prefix>:muxpm-<cmd> for psmux / tmux < 3.7 and Tab-complete.
+# Safe to remove this function and its call in Invoke-Init once #{1} is universal.
+function _Register-CompatAliases {
+  $subs = @('list', 'install', 'update', 'clean', 'sync', 'lock', 'restore',
+    'self-update')
+  foreach ($sub in $subs) {
+    _Set-CommandAlias -Name "muxpm-$sub" -Target (_Alias-Target -ArgsText $sub)
   }
 }
 

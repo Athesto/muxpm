@@ -49,8 +49,8 @@ Enforced by `.editorconfig`, `.gitattributes`, `.githooks/pre-commit`, and `.git
 
 - `VERSION` — Single SemVer source of truth validated by `just lint` and both test suites (`src/muxpm.sh --version` and `src/muxpm.ps1 --version` must match).
 - `justfile` — Cross-platform dev/CI task runner (`just lint`, `just test`, `just build`, `just build-online`, `just serve`, `just bump X.Y.Z`).
-- `src/muxpm.sh` + `tests/muxpm.bats` — Unix implementation + 25 Bats tests (incl. `sh -n`, `shellcheck`, `--version`, `self-update`, multiline comments, `@plugin` warning).
-- `src/muxpm.ps1` + `tests/muxpm.Tests.ps1` — Windows/`psmux` implementation + 23 Pester v5 tests (incl. AST check, `--version`, `self-update`, spaces, `iex` pipe, `plugin.conf` + `*.ps1`).
+- `src/muxpm.sh` + `tests/muxpm.bats` — Unix implementation + 38 Bats tests (incl. `sh -n`, `shellcheck`, `--version`, `self-update`, multiline comments, `@plugin` warning, dedupe, spaces, `#<sha>`, command aliases).
+- `src/muxpm.ps1` + `tests/muxpm.Tests.ps1` — Windows/`psmux` implementation + 34 Pester v5 tests (incl. AST check, `--version`, `self-update`, spaces, `iex` pipe, `plugin.conf` + `*.ps1`, case-insensitive `clean`, command aliases).
 - `src/reset-theme.conf` — Shared Layer 1 visual reset.
 - `website/index.html` + `website/registry.json` — Trilingual (`ES | EN | PT`) landing page and curated 20-plugin catalog.
 - `scripts/tasks.py` + `scripts/update-registry.py` + `.github/workflows/pages.yml` — Compiles `_site/` (fetching live GitHub stars + self-repo stars on push and weekly Mondays `06:00 UTC`, generating `registry.js`/`registry.tsv` without bot git commits, and publishing `muxpm.sh`, `muxpm.ps1`, `reset-theme.conf`, `VERSION` at the Pages root).

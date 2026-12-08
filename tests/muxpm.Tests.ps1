@@ -28,6 +28,10 @@ $st = $env:MOCK_STATE
 if ($args.Count -eq 0) { exit 0 }
 $cmd = $args[0]
 switch ($cmd) {
+  '-V' {
+    $f = Join-Path $st 'version'
+    if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw }
+  }
   'show-option' {
     $f = Join-Path $st $args[2]
     if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw }
@@ -37,8 +41,9 @@ switch ($cmd) {
     if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f }
   }
   'set-option' {
+    $tail = @($args | Select-Object -Skip 1)
     Add-Content -LiteralPath (Join-Path $st 'calls.log') `
-      -Value "set-option $($args[1]) $($args[2])"
+      -Value ("set-option " + ($tail -join ' '))
   }
   'source-file' {
     Add-Content -LiteralPath (Join-Path $st 'calls.log') `
@@ -689,5 +694,28 @@ Describe 'muxpm.ps1' {
     $calls | Should -Not -Match 'lock#\{pane_id\}'
     $calls | Should -Match 'display-popup.*-File'
     $calls | Should -Not -Match 'Write-Host'
+  }
+
+  It 'init registers muxpm-* compat aliases and updates existing index idempotently' {
+    Set-Content -LiteralPath (Join-Path $script:Ctx.State 'options-s') `
+      -Value 'command-alias[7] "muxpm-list=run-shell old"' -Encoding UTF8
+
+    $r = Invoke-Muxpm $script:Ctx @('init')
+    $r.ExitCode | Should -Be 0
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log') -Raw
+    $calls | Should -Match 'set-option -sq command-alias\[7\] muxpm-list=run-shell'
+    $calls | Should -Match 'set-option -saq command-alias muxpm-sync=run-shell'
+    $calls | Should -Not -Match 'command-alias muxpm='
+  }
+
+  It 'init registers muxpm arg alias when multiplexer supports tmux >= 3.7' {
+    Set-Content -LiteralPath (Join-Path $script:Ctx.State 'version') `
+      -Value 'tmux 3.7b' -Encoding UTF8
+
+    $r = Invoke-Muxpm $script:Ctx @('init')
+    $r.ExitCode | Should -Be 0
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log') -Raw
+    $calls | Should -Match 'set-option -saq command-alias muxpm=run-shell'
+    $calls | Should -Match '#\{q:1\} #\{q:2\}'
   }
 }

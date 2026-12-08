@@ -135,6 +135,8 @@ reset_theme() {
 init() {
   _warn_if_singular_plugin
   _bind_keys
+  _register_command_alias
+  _register_compat_aliases
   if _flag_enabled "@muxpm_auto_install" && _has_missing_plugins; then
     install >/dev/null 2>&1 || true
     return 0
@@ -946,6 +948,84 @@ _bind_keys() {
   _bind_action "$clean_key" "clean"
   [ -n "$sync_key" ] && _bind_action "$sync_key" "sync"
   return 0
+}
+
+_supports_run_shell_args() {
+  sr_ver=$("$MUX_BIN" -V 2>/dev/null || true)
+  case "$sr_ver" in
+    "tmux master"|"tmux next-"*) return 0 ;;
+    "tmux "*)
+      sr_v="${sr_ver#tmux }"
+      sr_maj="${sr_v%%.*}"
+      sr_min="${sr_v#*.}"
+      sr_min="${sr_min%%[!0-9]*}"
+      _is_uint "$sr_maj" && _is_uint "$sr_min" || return 1
+      [ "$sr_maj" -gt 3 ] && return 0
+      [ "$sr_maj" -eq 3 ] && [ "$sr_min" -ge 7 ]
+      return
+      ;;
+  esac
+  return 1
+}
+
+_find_alias_index() {
+  fa_name="$1"
+  fa_existing=$("$MUX_BIN" show-options -s command-alias 2>/dev/null || true)
+  [ -n "$fa_existing" ] || return 1
+  while IFS= read -r fa_line || [ -n "$fa_line" ]; do
+    fa_key="${fa_line%% *}"
+    fa_val="${fa_line#* }"
+    fa_val="${fa_val#\"}"
+    case "$fa_val" in
+      "${fa_name}="*)
+        fa_idx="${fa_key#command-alias\[}"
+        fa_idx="${fa_idx%\]}"
+        printf '%s\n' "$fa_idx"
+        return 0
+        ;;
+    esac
+  done <<EOF
+$fa_existing
+EOF
+  return 1
+}
+
+_set_command_alias() {
+  sa_name="$1"
+  sa_target="$2"
+  if sa_idx=$(_find_alias_index "$sa_name"); then
+    "$MUX_BIN" set-option -sq "command-alias[$sa_idx]" "${sa_name}=${sa_target}" \
+      2>/dev/null || true
+    return 0
+  fi
+  "$MUX_BIN" set-option -saq command-alias "${sa_name}=${sa_target}" \
+    2>/dev/null || true
+}
+
+_alias_target() {
+  at_args="$1"
+  at_self="$SCRIPT_DIR/$PROGRAM"
+  if _flag_enabled "@muxpm_popup"; then
+    at_pop="'$at_self' $at_args; printf '\nPress Enter to close...'; read -r _"
+    printf 'display-popup -E -w 80%% -h 60%% "sh -c \\"%s\\""\n' "$at_pop"
+    return 0
+  fi
+  printf "run-shell \"'%s' %s\"\n" "$at_self" "$at_args"
+}
+
+# Core command alias: <prefix>:muxpm <cmd> (requires tmux >= 3.7 for #{q:1}).
+_register_command_alias() {
+  _supports_run_shell_args || return 0
+  rc_self="$SCRIPT_DIR/$PROGRAM"
+  _set_command_alias "muxpm" "run-shell \"'$rc_self' #{q:1} #{q:2}\""
+}
+
+# Compatibility adapter: <prefix>:muxpm-<cmd> for tmux < 3.7 and Tab-completion.
+# Safe to remove this function and its call in init() once #{1} is universal.
+_register_compat_aliases() {
+  for rc_sub in list install update clean sync lock restore self-update; do
+    _set_command_alias "muxpm-$rc_sub" "$(_alias_target "$rc_sub")"
+  done
 }
 
 _source_plugin_dir() {

@@ -113,12 +113,12 @@ Built as an explicit, lightweight alternative to:
 | --- | --- | --- |
 | `setup [dir]` | *(CLI)* | Installs `muxpm.{sh,ps1}` + `reset-theme.conf` and prepares `plugins/`. |
 | `reset-theme` | *(top of conf)* | Sources `reset-theme.conf` and unsets `@*` except `@muxpm_*` and `@muxpm_keep`. |
-| `init` | *(bottom of conf)* | Registers keybindings, loads `*.tmux` (Unix) or `plugin.conf` + `*.ps1` (Windows). |
-| `install` | `<prefix> I` | Shallow-clones (`--depth 1`) missing plugins into `<owner>/<repo>`, skips local paths. |
-| `update` | `<prefix> U` | Updates git plugins (handles `#ref` switches and detached HEAD → default branch). |
-| `clean` | `<prefix> M-u` | Removes unused 2-level `<owner>/<repo>` git repos; never touches local or level-1 dirs. |
-| `sync` | *(`@muxpm_sync_key`)* | Runs `install` → `update` → `clean`. |
-| `list` | *(CLI)* | Lists declared plugins, `#ref`, and state (`installed`, `local`, `missing`). |
+| `init` | *(bottom of conf)* | Registers keybindings, `:muxpm` / `:muxpm-*` aliases, and loads `*.tmux` (Unix) or `plugin.conf` + `*.ps1` (Windows). |
+| `install` | `<prefix> I` / `:muxpm-install` | Shallow-clones (`--depth 1`) missing plugins into `<owner>/<repo>` (supports `#tag`, `#branch`, `#<sha>`), skips local paths. |
+| `update` | `<prefix> U` / `:muxpm-update` | Updates git plugins (handles `#ref` switches and detached HEAD → default branch). |
+| `clean` | `<prefix> M-u` / `:muxpm-clean` | Removes unused 2-level `<owner>/<repo>` git repos; never touches local or level-1 dirs. |
+| `sync` | *(`@muxpm_sync_key`)* / `:muxpm-sync` | Runs `install` → `update` → `clean`. |
+| `list` | `:muxpm-list` / `:muxpm list` | Lists declared plugins, `#ref`, and state (`installed`, `local`, `missing`, `invalid`). |
 | `lock` | *(CLI, `@muxpm_lock`)* | Writes exact `<owner>/<repo> <sha>` pins to `muxpm.lock`. |
 | `restore` | *(CLI, `@muxpm_lock`)* | Checks out locked commits from `muxpm.lock` and reloads. |
 | `self-update [--check]` | *(CLI)* | Checks `VERSION` remotely and updates `muxpm` + `reset-theme.conf` atomically. |
@@ -139,7 +139,7 @@ Development tasks use [`just`](https://github.com/casey/just) for identical comm
 
 ```sh
 just lint          # 90-col check, tabs, VERSION sync (sh == ps1), sh -n, shellcheck
-just test          # lint + Bats (25 tests on Unix) or Pester v5 (23 tests on Windows)
+just test          # lint + Bats (38 tests on Unix) or Pester v5 (34 tests on Windows)
 just build         # assemble _site/ offline (website + compiled registry + src/*)
 just serve         # preview _site/ on http://localhost:8000
 just bump 0.2.0    # atomically bump VERSION, src/muxpm.sh, and src/muxpm.ps1

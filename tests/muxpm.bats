@@ -17,6 +17,9 @@ setup() {
 #!/bin/sh
 cmd="$1"; shift
 case "$cmd" in
+  -V)
+    [ -f "$MOCK_STATE/version" ] && cat "$MOCK_STATE/version"
+    ;;
   show-option)
     opt="$2"
     [ -f "$MOCK_STATE/$opt" ] && cat "$MOCK_STATE/$opt"
@@ -26,7 +29,7 @@ case "$cmd" in
     [ -f "$MOCK_STATE/options$scope" ] && cat "$MOCK_STATE/options$scope"
     ;;
   set-option)
-    printf 'set-option %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
+    printf 'set-option %s\n' "$*" >> "$MOCK_STATE/calls.log"
     ;;
   source-file)
     printf 'source-file %s %s\n' "$1" "$2" >> "$MOCK_STATE/calls.log"
@@ -561,4 +564,25 @@ EOF
   [ "$status" -eq 0 ]
   grep -Fq '##{pane_id}' "$MOCK_STATE/calls.log"
   ! grep -Fq 'lock#{pane_id}' "$MOCK_STATE/calls.log"
+}
+
+@test "init: registers muxpm arg alias on tmux >= 3.7 and muxpm-* compat aliases" {
+  printf 'tmux 3.7b\n' > "$MOCK_STATE/version"
+
+  run sh "$MUXPM" init
+  [ "$status" -eq 0 ]
+  grep -Fq 'set-option -saq command-alias muxpm=run-shell' "$MOCK_STATE/calls.log"
+  grep -Fq '#{q:1} #{q:2}' "$MOCK_STATE/calls.log"
+  grep -Fq 'set-option -saq command-alias muxpm-list=run-shell' "$MOCK_STATE/calls.log"
+  grep -Fq 'set-option -saq command-alias muxpm-sync=run-shell' "$MOCK_STATE/calls.log"
+}
+
+@test "init: skips muxpm arg alias on tmux < 3.7 and updates existing alias in place" {
+  printf 'tmux 3.5a\n' > "$MOCK_STATE/version"
+  printf 'command-alias[7] "muxpm-list=run-shell old"\n' > "$MOCK_STATE/options-s"
+
+  run sh "$MUXPM" init
+  [ "$status" -eq 0 ]
+  ! grep -Fq 'command-alias muxpm=' "$MOCK_STATE/calls.log"
+  grep -Fq 'set-option -sq command-alias[7] muxpm-list=run-shell' "$MOCK_STATE/calls.log"
 }
