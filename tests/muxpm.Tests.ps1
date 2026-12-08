@@ -576,4 +576,53 @@ Describe 'muxpm.ps1' {
     $lines = @($r.Output -split '\r?\n' | Where-Object { $_ -match 'owner/repo' })
     $lines.Count | Should -Be 1
   }
+
+  It 'parse flattens nested remote groups and rejects 3-part shorthand' {
+    $val = @(
+      'https://gitlab.com/group/sub/repo.git',
+      'https://gitlab.com/other/sub/repo.git',
+      'catppuccin/tmuxtmux-plugins/tmux-resurrect'
+    ) -join "`n"
+    Set-MuxOpt $script:Ctx '@plugins' $val
+
+    $r = Invoke-Muxpm $script:Ctx @('list')
+    $r.ExitCode | Should -Be 0
+    $r.Output | Should -Match 'group--sub/repo'
+    $r.Output | Should -Match 'other--sub/repo'
+    $r.Output | Should -Match '\[invalid\]'
+    $r.Output | Should -Match 'missing newline/space\?'
+  }
+
+  It 'self-update --check accepts pre-release SemVer and rejects double dots' {
+    $remote = Join-Path $script:Ctx.Base 'remote-sem'
+    New-Item -ItemType Directory -Force -Path $remote | Out-Null
+    $uri = To-FileUri $remote
+
+    Set-Content -LiteralPath (Join-Path $remote 'VERSION') -Value '0.2.0-rc.1' `
+      -Encoding UTF8
+    $r1 = Invoke-Muxpm $script:Ctx @('self-update', '--check') @{ MUXPM_BASE_URL = $uri }
+    $r1.ExitCode | Should -Be 0
+    $r1.Output | Should -Match 'update available:.*0\.2\.0-rc\.1'
+
+    Set-Content -LiteralPath (Join-Path $remote 'VERSION') -Value '1..2' -Encoding UTF8
+    $r2 = Invoke-Muxpm $script:Ctx @('self-update', '--check') @{ MUXPM_BASE_URL = $uri }
+    $r2.ExitCode | Should -Be 1
+    $r2.Output | Should -Match 'invalid remote version'
+  }
+
+  It 'local path supports spaces in local plugin directories' {
+    $ldir = Join-Path (Join-Path $script:Ctx.Base 'my plugins') 'foo'
+    New-Item -ItemType Directory -Force -Path $ldir | Out-Null
+    $psBody = "Add-Content -LiteralPath `$env:LOADED_LOG -Value 'loaded:spaced'`n"
+    Set-Content -LiteralPath (Join-Path $ldir 'spaced.ps1') -Value $psBody -Encoding UTF8
+    Set-MuxOpt $script:Ctx '@plugins' $ldir
+
+    $r1 = Invoke-Muxpm $script:Ctx @('list')
+    $r1.ExitCode | Should -Be 0
+    $r1.Output | Should -Match '\[local\].*my plugins[\\/]foo'
+
+    $r2 = Invoke-Muxpm $script:Ctx @('install')
+    $r2.ExitCode | Should -Be 0
+    (Get-Content -LiteralPath $script:Ctx.Loaded -Raw) | Should -Match 'loaded:spaced'
+  }
 }

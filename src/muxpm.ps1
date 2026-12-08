@@ -351,7 +351,10 @@ function Invoke-List {
 
   foreach ($spec in $specs) {
     $parsed = _Parse-Spec $spec
-    if ($null -eq $parsed) { continue }
+    if ($null -eq $parsed) {
+      _Out ('{0,-11} {1}' -f '[invalid]', $spec)
+      continue
+    }
 
     if ($parsed.Type -eq 'local') {
       $status = if (Test-Path -LiteralPath $parsed.RelDir -PathType Container) {
@@ -480,7 +483,7 @@ function Invoke-SelfUpdate {
 
   $remoteVer = _Fetch-RemoteVersion
   if ([string]::IsNullOrEmpty($remoteVer)) { return 1 }
-  if (-not ($remoteVer -match '^\d+\.\d+\.\d+$')) {
+  if (-not (_Is-Semver $remoteVer)) {
     [Console]::Error.WriteLine("muxpm self-update: invalid remote version: $remoteVer")
     return 1
   }
@@ -631,7 +634,12 @@ function _Parse-PluginText {
   foreach ($line in ($Raw -split '\r?\n')) {
     $trimmed = $line.Trim()
     if ([string]::IsNullOrEmpty($trimmed) -or $trimmed.StartsWith('#')) { continue }
-    $cleaned = $trimmed -replace '\s+#.*$', ''
+    $cleaned = ($trimmed -replace '\s+#.*$', '').Trim()
+    if ([string]::IsNullOrEmpty($cleaned)) { continue }
+    if (_Is-LocalSpec $cleaned) {
+      $items.Add($cleaned)
+      continue
+    }
     foreach ($tok in ($cleaned -split '\s+')) {
       if (-not [string]::IsNullOrEmpty($tok)) { $items.Add($tok) }
     }
@@ -753,10 +761,15 @@ function _Resolve-PowerShellExe {
   return 'powershell.exe'
 }
 
-function _Parse-Spec {
-  param([string]$Spec)
+# Validates SemVer X.Y.Z (with optional -prerelease/+build) to guard self-update.
+function _Is-Semver {
+  param([string]$Value)
+  return ($Value -match '^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$')
+}
 
-  $isLocal = (
+function _Is-LocalSpec {
+  param([string]$Spec)
+  return (
     $Spec -eq '~' -or
     $Spec.StartsWith('~/') -or $Spec.StartsWith('~\') -or
     $Spec.StartsWith('/') -or $Spec.StartsWith('\') -or
@@ -764,7 +777,12 @@ function _Parse-Spec {
     $Spec.StartsWith('../') -or $Spec.StartsWith('..\') -or
     ($Spec -match '^[A-Za-z]:[\\/]')
   )
-  if ($isLocal) {
+}
+
+function _Parse-Spec {
+  param([string]$Spec)
+
+  if (_Is-LocalSpec $Spec) {
     $expanded = _Trim-TrailingSep (_Expand-HomePath $Spec)
     return [PSCustomObject]@{
       Type = 'local'
@@ -782,6 +800,7 @@ function _Parse-Spec {
     $ref = $Spec.Substring($hashIdx + 1)
   }
 
+  $kind = 'remote'
   $url = ''
   $pathPart = ''
   if ($repo -match '^(http|https|ssh|git)://') {
@@ -790,12 +809,14 @@ function _Parse-Spec {
     $slashIdx = $noScheme.IndexOf('/')
     $pathPart = if ($slashIdx -ge 0) { $noScheme.Substring($slashIdx + 1) } else { '' }
   } elseif ($repo.StartsWith('file://')) {
+    $kind = 'file'
     $url = $repo
     $pathPart = $repo.Substring(7)
   } elseif ($repo -match '^git@[^:]+:.+/.+') {
     $url = $repo
     $pathPart = $repo.Substring($repo.IndexOf(':') + 1)
   } elseif ($repo.Contains('/')) {
+    $kind = 'shorthand'
     $cleanRepo = if ($repo.EndsWith('.git')) {
       $repo.Substring(0, $repo.Length - 4)
     } else {
@@ -818,8 +839,21 @@ function _Parse-Spec {
     return $null
   }
 
-  $ownerName = $segments[$segments.Count - 2]
   $repoName = $segments[$segments.Count - 1]
+  if ($kind -eq 'shorthand') {
+    if ($segments.Count -gt 2) {
+      $msg = "muxpm: invalid plugin spec: $Spec (missing newline/space?)"
+      [Console]::Error.WriteLine($msg)
+      return $null
+    }
+    $ownerName = $segments[0]
+  } elseif ($kind -eq 'file') {
+    $ownerName = $segments[$segments.Count - 2]
+  } else {
+    $ownerSegs = @($segments | Select-Object -First ($segments.Count - 1))
+    $ownerName = $ownerSegs -join '--'
+  }
+
   return [PSCustomObject]@{
     Type = 'git'
     Url = $url

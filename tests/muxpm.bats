@@ -473,3 +473,52 @@ owner/repo"
   [ "$status" -ne 0 ]
   [[ "$output" == *"shellcheck is required"* ]]
 }
+
+@test "parse: flattens nested remote groups and rejects 3-part shorthand" {
+  set_mux_opt "@plugins" "
+    https://gitlab.com/group/sub/repo.git
+    https://gitlab.com/other/sub/repo.git
+    catppuccin/tmuxtmux-plugins/tmux-resurrect
+  "
+
+  run sh "$MUXPM" list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"group--sub/repo"* ]]
+  [[ "$output" == *"other--sub/repo"* ]]
+  [[ "$output" == *"[invalid]"*"catppuccin/tmuxtmux-plugins/tmux-resurrect"* ]]
+  [[ "$output" == *"missing newline/space?"* ]]
+}
+
+@test "self-update --check: accepts pre-release SemVer and rejects double dots" {
+  remote="$BATS_TEST_TMPDIR/remote-sem"
+  mkdir -p "$remote"
+  printf '0.2.0-rc.1\n' > "$remote/VERSION"
+
+  run env MUXPM_BASE_URL="file://$remote" sh "$MUXPM" self-update --check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"update available:"*"0.2.0-rc.1"* ]]
+
+  printf '1..2\n' > "$remote/VERSION"
+  run env MUXPM_BASE_URL="file://$remote" sh "$MUXPM" self-update --check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"invalid remote version"* ]]
+}
+
+@test "local path: supports spaces in local plugin directories" {
+  ldir="$BATS_TEST_TMPDIR/my plugins/foo"
+  mkdir -p "$ldir"
+  cat > "$ldir/spaced.tmux" <<EOF
+#!/bin/sh
+printf '%s\n' "loaded:spaced" >> "$LOADED_LOG"
+EOF
+  chmod +x "$ldir/spaced.tmux"
+  set_mux_opt "@plugins" "$ldir"
+
+  run sh "$MUXPM" list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[local]"*"my plugins/foo"* ]]
+
+  run sh "$MUXPM" install
+  [ "$status" -eq 0 ]
+  grep -q "loaded:spaced" "$LOADED_LOG"
+}

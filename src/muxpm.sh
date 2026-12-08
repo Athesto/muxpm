@@ -156,43 +156,12 @@ install() {
   skipped=0
   failed=0
 
-  set -f
-  for spec in $plugins; do
-    set +f
-    if ! _parse_spec "$spec"; then
-      failed=$((failed + 1))
-      set -f
-      continue
-    fi
-
-    if [ "$PARSED_TYPE" = "local" ]; then
-      printf '  [local] %s\n' "$PARSED_REL_DIR"
-      skipped=$((skipped + 1))
-      set -f
-      continue
-    fi
-
-    target="$plugins_dir/$PARSED_REL_DIR"
-    if _is_git_repo "$target"; then
-      printf '  [ok] %s\n' "$PARSED_REL_DIR"
-      skipped=$((skipped + 1))
-      set -f
-      continue
-    fi
-
-    mkdir -p "$(dirname -- "$target")"
-    printf '  [install] %s' "$PARSED_REL_DIR"
-    [ -n "$PARSED_REF" ] && printf ' (%s)' "$PARSED_REF"
-    printf '\n'
-
-    if _clone_plugin "$PARSED_URL" "$PARSED_REF" "$target"; then
-      installed=$((installed + 1))
-    else
-      failed=$((failed + 1))
-    fi
-    set -f
-  done
-  set +f
+  while IFS= read -r spec || [ -n "$spec" ]; do
+    [ -n "$spec" ] || continue
+    _install_spec "$spec"
+  done <<EOF
+$plugins
+EOF
 
   _source_all_plugins
   _notify "muxpm install: $installed installed, $skipped ok, $failed failed"
@@ -213,41 +182,12 @@ update() {
   missing=0
   failed=0
 
-  set -f
-  for spec in $plugins; do
-    set +f
-    if ! _parse_spec "$spec"; then
-      failed=$((failed + 1))
-      set -f
-      continue
-    fi
-
-    if [ "$PARSED_TYPE" = "local" ]; then
-      printf '  [local] %s\n' "$PARSED_REL_DIR"
-      set -f
-      continue
-    fi
-
-    target="$plugins_dir/$PARSED_REL_DIR"
-    if ! _is_git_repo "$target"; then
-      printf '  [missing] %s (run install first)\n' "$PARSED_REL_DIR"
-      missing=$((missing + 1))
-      set -f
-      continue
-    fi
-
-    printf '  [update] %s' "$PARSED_REL_DIR"
-    [ -n "$PARSED_REF" ] && printf ' (%s)' "$PARSED_REF"
-    printf '\n'
-
-    if _update_plugin "$target" "$PARSED_REF"; then
-      updated=$((updated + 1))
-    else
-      failed=$((failed + 1))
-    fi
-    set -f
-  done
-  set +f
+  while IFS= read -r spec || [ -n "$spec" ]; do
+    [ -n "$spec" ] || continue
+    _update_spec "$spec"
+  done <<EOF
+$plugins
+EOF
 
   _source_all_plugins
   _notify "muxpm update: $updated updated, $missing missing, $failed failed"
@@ -310,33 +250,12 @@ list() {
     return 0
   fi
 
-  set -f
-  for spec in $plugins; do
-    set +f
-    if ! _parse_spec "$spec"; then
-      set -f
-      continue
-    fi
-
-    if [ "$PARSED_TYPE" = "local" ]; then
-      status="missing"
-      [ -d "$PARSED_REL_DIR" ] && status="local"
-      printf '%-11s %s\n' "[$status]" "$PARSED_REL_DIR"
-      set -f
-      continue
-    fi
-
-    status="missing"
-    _is_git_repo "$plugins_dir/$PARSED_REL_DIR" && status="installed"
-
-    if [ -n "$PARSED_REF" ]; then
-      printf '%-11s %s (%s)\n' "[$status]" "$PARSED_REL_DIR" "$PARSED_REF"
-    else
-      printf '%-11s %s\n' "[$status]" "$PARSED_REL_DIR"
-    fi
-    set -f
-  done
-  set +f
+  while IFS= read -r spec || [ -n "$spec" ]; do
+    [ -n "$spec" ] || continue
+    _list_spec "$spec"
+  done <<EOF
+$plugins
+EOF
 }
 
 lock() {
@@ -360,32 +279,12 @@ lock() {
   : > "$tmp_lock"
   locked=0
 
-  set -f
-  for spec in $plugins; do
-    set +f
-    if ! _parse_spec "$spec"; then
-      set -f
-      continue
-    fi
-    if [ "$PARSED_TYPE" = "local" ]; then
-      set -f
-      continue
-    fi
-
-    target="$plugins_dir/$PARSED_REL_DIR"
-    if ! _is_git_repo "$target"; then
-      set -f
-      continue
-    fi
-
-    sha=$(git -C "$target" rev-parse HEAD 2>/dev/null || true)
-    if [ -n "$sha" ]; then
-      printf '%s %s\n' "$PARSED_REL_DIR" "$sha" >> "$tmp_lock"
-      locked=$((locked + 1))
-    fi
-    set -f
-  done
-  set +f
+  while IFS= read -r spec || [ -n "$spec" ]; do
+    [ -n "$spec" ] || continue
+    _lock_spec "$spec"
+  done <<EOF
+$plugins
+EOF
 
   mv -f -- "$tmp_lock" "$lockfile"
   _notify "muxpm lock: $locked plugins saved to $lockfile"
@@ -530,6 +429,8 @@ _lockfile_path() {
   _expand_tilde "$lf"
 }
 
+# Normalizes @plugins text to one spec per line: strips CR, full-line # comments,
+# and space-preceded inline # comments (preserving #ref and spaces in local paths).
 _clean_plugin_lines() {
   raw="$1"
   [ -n "$raw" ] || return 0
@@ -541,8 +442,22 @@ _clean_plugin_lines() {
       ""|\#*) continue ;;
     esac
     line="${line%%[[:space:]]#*}"
-    printf '%s\n' "$line"
+    line="${line%"${line##*[![:space:]]}"}"
+    [ -n "$line" ] || continue
+    if _is_local_spec "$line"; then
+      printf '%s\n' "$line"
+      continue
+    fi
+    _emit_tokens "$line"
   done
+}
+
+_emit_tokens() {
+  set -f
+  for tok in $1; do
+    printf '%s\n' "$tok"
+  done
+  set +f
 }
 
 _warn_if_singular_plugin() {
@@ -634,103 +549,273 @@ _fetch_remote_version() {
   printf '%s\n' "$ver"
 }
 
+_is_uint() {
+  case "${1:-}" in
+    ""|*[!0-9]*) return 1 ;;
+  esac
+  return 0
+}
+
+# Validates SemVer X.Y.Z (with optional -prerelease/+build) to guard self-update.
 _is_semver() {
+  sv="${1:-}"
+  sv_core="${sv%%[-+]*}"
+  sv_major="${sv_core%%.*}"
+  sv_rest="${sv_core#*.}"
+  sv_minor="${sv_rest%%.*}"
+  sv_patch="${sv_rest#*.}"
+
+  if [ "$sv_rest" = "$sv_core" ] || [ "$sv_patch" = "$sv_rest" ]; then
+    return 1
+  fi
+  if ! _is_uint "$sv_major"; then return 1; fi
+  if ! _is_uint "$sv_minor"; then return 1; fi
+  if ! _is_uint "$sv_patch"; then return 1; fi
+
+  [ "$sv_core" = "$sv" ] && return 0
+  sv_suffix="${sv#"$sv_core"}"
+  case "${sv_suffix#?}" in
+    ""|*[!0-9A-Za-z.+-]*) return 1 ;;
+  esac
+  return 0
+}
+
+_is_local_spec() {
   case "$1" in
-    *[!0-9.]*|""|.*|*.) return 1 ;;
-    *.*.*) ;;
-    *) return 1 ;;
+    "~"|"~"/*|/*|./*|../*) return 0 ;;
   esac
-  # Ensure exactly 3 dot-separated numeric parts
-  rest="${1#*.}"
-  case "$rest" in
-    *.*.*) return 1 ;;
-    *.*) return 0 ;;
-    *) return 1 ;;
-  esac
+  return 1
+}
+
+_flatten_owner() {
+  fo_in="$1"
+  fo_out=""
+  while :; do
+    case "$fo_in" in
+      */*)
+        fo_seg="${fo_in%%/*}"
+        fo_in="${fo_in#*/}"
+        [ -n "$fo_seg" ] || continue
+        if [ -n "$fo_out" ]; then
+          fo_out="${fo_out}--${fo_seg}"
+        else
+          fo_out="$fo_seg"
+        fi
+        ;;
+      *)
+        if [ -n "$fo_in" ]; then
+          if [ -n "$fo_out" ]; then
+            fo_out="${fo_out}--${fo_in}"
+          else
+            fo_out="$fo_in"
+          fi
+        fi
+        break
+        ;;
+    esac
+  done
+  printf '%s\n' "$fo_out"
 }
 
 # Parses a plugin spec into global variables:
 #   PARSED_TYPE    "local" or "git"
 #   PARSED_URL     Git clone URL (empty for local)
-#   PARSED_REF     Optional branch or tag (empty if default/local)
+#   PARSED_REF     Optional branch, tag, or commit SHA (empty if default/local)
 #   PARSED_REL_DIR Local path or collision-free <owner>/<repo>
 _parse_spec() {
-  spec="$1"
+  ps_spec="$1"
   PARSED_TYPE="git"
   PARSED_URL=""
   PARSED_REF=""
   PARSED_REL_DIR=""
 
-  case "$spec" in
-    "~"|"~"/*|/*|./*|../*)
-      PARSED_TYPE="local"
-      local_path=$(_expand_tilde "$spec")
-      PARSED_REL_DIR="${local_path%/}"
-      return 0
-      ;;
-  esac
+  if _is_local_spec "$ps_spec"; then
+    PARSED_TYPE="local"
+    ps_local=$(_expand_tilde "$ps_spec")
+    PARSED_REL_DIR="${ps_local%/}"
+    return 0
+  fi
 
-  case "$spec" in
+  case "$ps_spec" in
     *#*)
-      repo="${spec%%#*}"
-      PARSED_REF="${spec#*#}"
+      ps_repo="${ps_spec%%#*}"
+      PARSED_REF="${ps_spec#*#}"
       ;;
     *)
-      repo="$spec"
+      ps_repo="$ps_spec"
       ;;
   esac
 
-  case "$repo" in
+  ps_kind="remote"
+  case "$ps_repo" in
     http://*|https://*|ssh://*|git://*)
-      PARSED_URL="$repo"
-      path_part="${repo#*://}"
-      path_part="${path_part#*/}"
+      PARSED_URL="$ps_repo"
+      ps_path="${ps_repo#*://}"
+      ps_path="${ps_path#*/}"
       ;;
     file://*)
-      PARSED_URL="$repo"
-      path_part="${repo#file://}"
+      ps_kind="file"
+      PARSED_URL="$ps_repo"
+      ps_path="${ps_repo#file://}"
       ;;
     git@*:*/*)
-      PARSED_URL="$repo"
-      path_part="${repo#*:}"
+      PARSED_URL="$ps_repo"
+      ps_path="${ps_repo#*:}"
       ;;
     */*)
-      PARSED_URL="https://github.com/${repo%.git}.git"
-      path_part="$repo"
+      ps_kind="shorthand"
+      PARSED_URL="https://github.com/${ps_repo%.git}.git"
+      ps_path="$ps_repo"
       ;;
     *)
-      printf 'muxpm: invalid plugin spec: %s\n' "$spec" >&2
+      printf 'muxpm: invalid plugin spec: %s\n' "$ps_spec" >&2
       return 1
       ;;
   esac
 
-  path_part="${path_part%.git}"
-  path_part="${path_part%/}"
-  repo_name="${path_part##*/}"
-  parent_part="${path_part%/*}"
-  owner_name="${parent_part##*/}"
+  ps_path="${ps_path%.git}"
+  ps_path="${ps_path%/}"
+  ps_name="${ps_path##*/}"
+  ps_parent="${ps_path%/*}"
 
-  if [ -z "$owner_name" ] || [ -z "$repo_name" ] ||
-    [ "$owner_name" = "$path_part" ]; then
-    printf 'muxpm: invalid plugin spec: %s\n' "$spec" >&2
+  if [ -z "$ps_parent" ] || [ -z "$ps_name" ] ||
+    [ "$ps_parent" = "$ps_path" ]; then
+    printf 'muxpm: invalid plugin spec: %s\n' "$ps_spec" >&2
     return 1
   fi
 
-  PARSED_REL_DIR="${owner_name}/${repo_name}"
+  if [ "$ps_kind" = "shorthand" ]; then
+    case "$ps_parent" in
+      */*)
+        printf 'muxpm: invalid plugin spec: %s (missing newline/space?)\n' \
+          "$ps_spec" >&2
+        return 1
+        ;;
+    esac
+    ps_owner="$ps_parent"
+  elif [ "$ps_kind" = "file" ]; then
+    ps_owner="${ps_parent##*/}"
+  else
+    ps_owner=$(_flatten_owner "$ps_parent")
+  fi
+
+  if [ -z "$ps_owner" ]; then
+    printf 'muxpm: invalid plugin spec: %s\n' "$ps_spec" >&2
+    return 1
+  fi
+
+  PARSED_REL_DIR="${ps_owner}/${ps_name}"
+}
+
+_install_spec() {
+  if ! _parse_spec "$1"; then
+    failed=$((failed + 1))
+    return 0
+  fi
+
+  if [ "$PARSED_TYPE" = "local" ]; then
+    printf '  [local] %s\n' "$PARSED_REL_DIR"
+    skipped=$((skipped + 1))
+    return 0
+  fi
+
+  target="$plugins_dir/$PARSED_REL_DIR"
+  if _is_git_repo "$target"; then
+    printf '  [ok] %s\n' "$PARSED_REL_DIR"
+    skipped=$((skipped + 1))
+    return 0
+  fi
+
+  mkdir -p "$(dirname -- "$target")"
+  printf '  [install] %s' "$PARSED_REL_DIR"
+  [ -n "$PARSED_REF" ] && printf ' (%s)' "$PARSED_REF"
+  printf '\n'
+
+  if _clone_plugin "$PARSED_URL" "$PARSED_REF" "$target"; then
+    installed=$((installed + 1))
+  else
+    failed=$((failed + 1))
+  fi
+}
+
+_update_spec() {
+  if ! _parse_spec "$1"; then
+    failed=$((failed + 1))
+    return 0
+  fi
+
+  if [ "$PARSED_TYPE" = "local" ]; then
+    printf '  [local] %s\n' "$PARSED_REL_DIR"
+    return 0
+  fi
+
+  target="$plugins_dir/$PARSED_REL_DIR"
+  if ! _is_git_repo "$target"; then
+    printf '  [missing] %s (run install first)\n' "$PARSED_REL_DIR"
+    missing=$((missing + 1))
+    return 0
+  fi
+
+  printf '  [update] %s' "$PARSED_REL_DIR"
+  [ -n "$PARSED_REF" ] && printf ' (%s)' "$PARSED_REF"
+  printf '\n'
+
+  if _update_plugin "$target" "$PARSED_REF"; then
+    updated=$((updated + 1))
+  else
+    failed=$((failed + 1))
+  fi
+}
+
+_list_spec() {
+  if ! _parse_spec "$1"; then
+    printf '%-11s %s\n' "[invalid]" "$1"
+    return 0
+  fi
+
+  if [ "$PARSED_TYPE" = "local" ]; then
+    status="missing"
+    [ -d "$PARSED_REL_DIR" ] && status="local"
+    printf '%-11s %s\n' "[$status]" "$PARSED_REL_DIR"
+    return 0
+  fi
+
+  status="missing"
+  _is_git_repo "$plugins_dir/$PARSED_REL_DIR" && status="installed"
+
+  if [ -n "$PARSED_REF" ]; then
+    printf '%-11s %s (%s)\n' "[$status]" "$PARSED_REL_DIR" "$PARSED_REF"
+  else
+    printf '%-11s %s\n' "[$status]" "$PARSED_REL_DIR"
+  fi
+}
+
+_lock_spec() {
+  _parse_spec "$1" || return 0
+  [ "$PARSED_TYPE" = "local" ] && return 0
+
+  target="$plugins_dir/$PARSED_REL_DIR"
+  _is_git_repo "$target" || return 0
+
+  sha=$(git -C "$target" rev-parse HEAD 2>/dev/null || true)
+  if [ -n "$sha" ]; then
+    printf '%s %s\n' "$PARSED_REL_DIR" "$sha" >> "$tmp_lock"
+    locked=$((locked + 1))
+  fi
 }
 
 _active_git_rel_dirs() {
   plugins=$(_declared_plugins)
+  [ -n "$plugins" ] || return 0
   active=""
-  set -f
-  for spec in $plugins; do
-    set +f
+  while IFS= read -r spec || [ -n "$spec" ]; do
+    [ -n "$spec" ] || continue
     if _parse_spec "$spec" && [ "$PARSED_TYPE" = "git" ]; then
       active="${active} ${PARSED_REL_DIR} "
     fi
-    set -f
-  done
-  set +f
+  done <<EOF
+$plugins
+EOF
   printf '%s\n' "$active"
 }
 
@@ -739,19 +824,16 @@ _has_missing_plugins() {
   plugins=$(_declared_plugins)
   [ -n "$plugins" ] || return 1
 
-  set -f
-  for spec in $plugins; do
-    set +f
-    if ! _parse_spec "$spec" || [ "$PARSED_TYPE" = "local" ]; then
-      set -f
-      continue
-    fi
+  while IFS= read -r spec || [ -n "$spec" ]; do
+    [ -n "$spec" ] || continue
+    _parse_spec "$spec" || continue
+    [ "$PARSED_TYPE" = "local" ] && continue
     if ! _is_git_repo "$plugins_dir/$PARSED_REL_DIR"; then
       return 0
     fi
-    set -f
-  done
-  set +f
+  done <<EOF
+$plugins
+EOF
   return 1
 }
 
@@ -843,21 +925,17 @@ _source_all_plugins() {
   plugins=$(_declared_plugins)
   [ -n "$plugins" ] || return 0
 
-  set -f
-  for spec in $plugins; do
-    set +f
-    if ! _parse_spec "$spec"; then
-      set -f
-      continue
-    fi
+  while IFS= read -r spec || [ -n "$spec" ]; do
+    [ -n "$spec" ] || continue
+    _parse_spec "$spec" || continue
     if [ "$PARSED_TYPE" = "local" ]; then
       _source_plugin_dir "$PARSED_REL_DIR"
     else
       _source_plugin_dir "$plugins_dir/$PARSED_REL_DIR"
     fi
-    set -f
-  done
-  set +f
+  done <<EOF
+$plugins
+EOF
 }
 
 _clone_plugin() {

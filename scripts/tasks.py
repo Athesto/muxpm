@@ -38,7 +38,7 @@ def cmd_lint() -> int:
                 errors.append(f"{rel}:{idx}: leading tab indentation")
 
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+    if not re.fullmatch(r"\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?", ver):
         errors.append(f"VERSION: invalid SemVer '{ver}'")
 
     sh_text = (ROOT / "src/muxpm.sh").read_text(encoding="utf-8")
@@ -62,7 +62,7 @@ def cmd_copy_site() -> int:
 
 
 def cmd_bump(version: str) -> int:
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    if not re.fullmatch(r"\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?", version):
         print(f"Expected SemVer X.Y.Z, got '{version}'", file=sys.stderr)
         return 1
 
