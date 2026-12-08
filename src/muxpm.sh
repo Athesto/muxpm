@@ -276,6 +276,7 @@ lock() {
 
   mkdir -p "$(dirname -- "$lockfile")"
   tmp_lock="${lockfile}.tmp.$$"
+  trap 'rm -f -- "$tmp_lock"' EXIT INT TERM
   : > "$tmp_lock"
   locked=0
 
@@ -287,6 +288,7 @@ $plugins
 EOF
 
   mv -f -- "$tmp_lock" "$lockfile"
+  trap - EXIT INT TERM
   _notify "muxpm lock: $locked plugins saved to $lockfile"
 }
 
@@ -363,16 +365,27 @@ self_update() {
 
   tmp_sh="$SCRIPT_DIR/muxpm.sh.tmp.$$"
   tmp_rc="$SCRIPT_DIR/reset-theme.conf.tmp.$$"
+  trap 'rm -f -- "$tmp_sh" "$tmp_rc"' EXIT INT TERM
   if ! _download "$BASE_URL/muxpm.sh" "$tmp_sh" ||
     ! _download "$BASE_URL/reset-theme.conf" "$tmp_rc"; then
     rm -f -- "$tmp_sh" "$tmp_rc"
+    trap - EXIT INT TERM
     printf 'muxpm self-update: download failed\n' >&2
+    return 1
+  fi
+
+  got_ver=$(sh "$tmp_sh" --version 2>/dev/null || true)
+  if [ "$got_ver" != "muxpm $remote_ver" ]; then
+    rm -f -- "$tmp_sh" "$tmp_rc"
+    trap - EXIT INT TERM
+    printf 'muxpm self-update: downloaded script failed verification\n' >&2
     return 1
   fi
 
   chmod +x "$tmp_sh"
   mv -f -- "$tmp_sh" "$SCRIPT_DIR/muxpm.sh"
   mv -f -- "$tmp_rc" "$SCRIPT_DIR/reset-theme.conf"
+  trap - EXIT INT TERM
   _notify "muxpm updated: $VERSION -> $remote_ver"
 }
 
@@ -392,9 +405,28 @@ _flag_enabled() {
   esac
 }
 
+_escape_mux_msg() {
+  em_in="$1"
+  em_out=""
+  while :; do
+    case "$em_in" in
+      *\#*)
+        em_out="${em_out}${em_in%%\#*}##"
+        em_in="${em_in#*\#}"
+        ;;
+      *)
+        em_out="${em_out}${em_in}"
+        break
+        ;;
+    esac
+  done
+  printf '%s\n' "$em_out"
+}
+
 _notify() {
   printf '%s\n' "$1"
-  "$MUX_BIN" display-message "$1" 2>/dev/null || true
+  escaped_msg=$(_escape_mux_msg "$1")
+  "$MUX_BIN" display-message "$escaped_msg" 2>/dev/null || true
 }
 
 _expand_tilde() {
@@ -534,13 +566,16 @@ _download() {
 _fetch_remote_version() {
   url="$BASE_URL/VERSION"
   tmp_ver="${TMPDIR:-/tmp}/muxpm-ver.$$"
+  trap 'rm -f -- "$tmp_ver"' EXIT INT TERM
   if ! _download "$url" "$tmp_ver" 2>/dev/null; then
     rm -f -- "$tmp_ver"
+    trap - EXIT INT TERM
     printf 'muxpm self-update: failed to fetch %s\n' "$url" >&2
     return 1
   fi
   IFS= read -r ver < "$tmp_ver" || ver=""
   rm -f -- "$tmp_ver"
+  trap - EXIT INT TERM
   # Strip CR and surrounding spaces without external tools
   cr=$(printf '\r')
   ver="${ver%"$cr"}"
@@ -938,12 +973,25 @@ $plugins
 EOF
 }
 
+_is_commit_sha() {
+  case "${1:-}" in
+    *[!0-9a-fA-F]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 40 ]
+}
+
 _clone_plugin() {
   url="$1"
   ref="$2"
   target="$3"
 
   if [ -n "$ref" ]; then
+    if _is_commit_sha "$ref"; then
+      git clone --single-branch --recursive "$url" "$target" &&
+        _checkout_sha "$target" "$ref" &&
+        git -C "$target" submodule update --init --recursive --depth 1
+      return
+    fi
     git -c advice.detachedHead=false clone --depth 1 \
       --branch "$ref" --single-branch --recursive "$url" "$target"
     return

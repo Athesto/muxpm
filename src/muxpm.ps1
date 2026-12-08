@@ -510,13 +510,29 @@ function Invoke-SelfUpdate {
   try {
     _Download-File "$($script:BaseUrl)/muxpm.ps1" $tmpPs1
     _Download-File "$($script:BaseUrl)/reset-theme.conf" $tmpRc
+
+    $psExe = _Resolve-PowerShellExe
+    $prev = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $verOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File $tmpPs1 '--version' `
+        2>$null
+      $verCode = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prev
+    }
+    $gotVer = if ($null -ne $verOut) { ($verOut -join "`n").Trim() } else { '' }
+    if ($verCode -ne 0 -or $gotVer -ne "muxpm $remoteVer") {
+      throw 'downloaded script failed verification'
+    }
+
     Move-Item -LiteralPath $tmpPs1 -Destination (Join-Path $dest 'muxpm.ps1') -Force
     $rcDest = Join-Path $dest 'reset-theme.conf'
     Move-Item -LiteralPath $tmpRc -Destination $rcDest -Force
   } catch {
     Remove-Item -LiteralPath $tmpPs1 -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tmpRc -Force -ErrorAction SilentlyContinue
-    [Console]::Error.WriteLine('muxpm self-update: download failed')
+    [Console]::Error.WriteLine("muxpm self-update: $($_.Exception.Message)")
     return 1
   }
 
@@ -563,7 +579,8 @@ function _Out {
 function _Notify {
   param([string]$Message)
   _Out $Message
-  _Invoke-Mux @('display-message', $Message) | Out-Null
+  $escaped = $Message.Replace('#', '##')
+  _Invoke-Mux @('display-message', $escaped) | Out-Null
 }
 
 function _Get-HomeDir {
@@ -937,7 +954,8 @@ function _Bind-Action {
   $runCmd = "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$self`" $Action"
 
   if (_Flag-Enabled '@muxpm_popup') {
-    $pop = "& `"$self`" $Action; Write-Host ''; Read-Host 'Press Enter to close'"
+    $run = "& `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$self`" $Action"
+    $pop = "$run; [Console]::WriteLine(''); [void](Read-Host 'Press Enter to close')"
     $popCmd = "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -Command `"$pop`""
     _Invoke-Mux @(
       'bind-key', '-T', 'prefix', $Key,
@@ -1035,6 +1053,11 @@ function _Run-GitOutput {
   return ($out -join "`n")
 }
 
+function _Is-CommitSha {
+  param([string]$Value)
+  return ($Value -match '^[0-9a-fA-F]{40}$')
+}
+
 function _Clone-Plugin {
   param(
     [string]$Url,
@@ -1042,6 +1065,14 @@ function _Clone-Plugin {
     [string]$Target
   )
   if (-not [string]::IsNullOrWhiteSpace($Ref)) {
+    if (_Is-CommitSha $Ref) {
+      if (-not (_Run-Git @('clone', '--single-branch', '--recursive', $Url, $Target))) {
+        return $false
+      }
+      if (-not (_Checkout-Sha -Target $Target -Sha $Ref)) { return $false }
+      return (_Run-Git @('-C', $Target, 'submodule', 'update', '--init', '--recursive',
+        '--depth', '1'))
+    }
     return (_Run-Git @(
       '-c', 'advice.detachedHead=false', 'clone', '--depth', '1',
       '--branch', $Ref, '--single-branch', '--recursive', $Url, $Target

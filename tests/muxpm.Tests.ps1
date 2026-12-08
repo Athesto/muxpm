@@ -625,4 +625,69 @@ Describe 'muxpm.ps1' {
     $r2.ExitCode | Should -Be 0
     (Get-Content -LiteralPath $script:Ctx.Loaded -Raw) | Should -Match 'loaded:spaced'
   }
+
+  It 'self-update rejects downloaded script with mismatched version' {
+    $inst = Join-Path $script:Ctx.Base 'inst-bad'
+    $remote = Join-Path $script:Ctx.Base 'remote-bad'
+    New-Item -ItemType Directory -Force -Path $remote | Out-Null
+    [void](Invoke-Muxpm $script:Ctx @('setup', $inst))
+
+    Set-Content -LiteralPath (Join-Path $remote 'VERSION') -Value '9.9.9' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $remote 'muxpm.ps1') `
+      -Value "Write-Output 'bogus'" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $remote 'reset-theme.conf') `
+      -Value '# bogus' -Encoding UTF8
+
+    $instScript = Join-Path $inst 'muxpm.ps1'
+    $before = (& $script:PsExe -NoProfile -ExecutionPolicy Bypass `
+      -File $instScript '--version' 2>&1 | Out-String).Trim()
+    $savedUrl = $env:MUXPM_BASE_URL
+    $savedMux = $env:MUXPM_MUX
+    $env:MUXPM_BASE_URL = To-FileUri $remote
+    $env:MUXPM_MUX = $script:Ctx.MockBin
+    try {
+      $out = & $script:PsExe -NoProfile -ExecutionPolicy Bypass `
+        -File $instScript 'self-update' 2>&1
+      $LASTEXITCODE | Should -Not -Be 0
+      ($out | Out-String) | Should -Match 'failed verification'
+      $after = (& $script:PsExe -NoProfile -ExecutionPolicy Bypass `
+        -File $instScript '--version' 2>&1 | Out-String).Trim()
+      $after | Should -Be $before
+    } finally {
+      $env:MUXPM_BASE_URL = $savedUrl
+      $env:MUXPM_MUX = $savedMux
+    }
+  }
+
+  It 'install accepts a 40-char commit SHA ref' {
+    $rdir = New-RemoteRepo $script:Ctx 'alpha' 'sha'
+    $sha = (& git -C $rdir rev-parse HEAD).Trim()
+    Add-Content -LiteralPath (Join-Path $rdir 'plugin.conf') -Value '# v2'
+    & git -C $rdir commit -q -am 'v2'
+    Set-MuxOpt $script:Ctx '@plugins' ((To-FileUri $rdir) + "#$sha")
+
+    $r = Invoke-Muxpm $script:Ctx @('install')
+    $r.ExitCode | Should -Be 0
+    $got = (& git -C (Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'sha') `
+      rev-parse HEAD).Trim()
+    $got | Should -Be $sha
+  }
+
+  It 'notify escapes # format sequences and popup binding uses -File without Write-Host' {
+    Set-MuxOpt $script:Ctx '@muxpm_lock' 'on'
+    Set-MuxOpt $script:Ctx '@muxpm_lockfile' (Join-Path $script:Ctx.Base 'lock#{pane_id}')
+    Set-MuxOpt $script:Ctx '@plugins' 'owner/repo'
+    $r1 = Invoke-Muxpm $script:Ctx @('lock')
+    $r1.ExitCode | Should -Be 0
+
+    Set-MuxOpt $script:Ctx '@muxpm_popup' 'on'
+    $r2 = Invoke-Muxpm $script:Ctx @('init')
+    $r2.ExitCode | Should -Be 0
+
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log') -Raw
+    $calls | Should -Match '##\{pane_id\}'
+    $calls | Should -Not -Match 'lock#\{pane_id\}'
+    $calls | Should -Match 'display-popup.*-File'
+    $calls | Should -Not -Match 'Write-Host'
+  }
 }

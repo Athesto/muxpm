@@ -522,3 +522,43 @@ EOF
   [ "$status" -eq 0 ]
   grep -q "loaded:spaced" "$LOADED_LOG"
 }
+
+@test "self-update: rejects downloaded script with mismatched version" {
+  work="$BATS_TEST_TMPDIR/work"
+  serve="$BATS_TEST_TMPDIR/serve"
+  mkdir -p "$work" "$serve"
+  sh "$MUXPM" setup "$work" >/dev/null
+  before=$(sh "$work/muxpm.sh" --version)
+
+  printf '9.9.9\n' > "$serve/VERSION"
+  printf '#!/bin/sh\necho bogus\n' > "$serve/muxpm.sh"
+  printf '# bogus\n' > "$serve/reset-theme.conf"
+
+  run env MUXPM_BASE_URL="file://$serve" sh "$work/muxpm.sh" self-update
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"failed verification"* ]]
+  [ "$(sh "$work/muxpm.sh" --version)" = "$before" ]
+}
+
+@test "install: accepts a 40-char commit SHA ref" {
+  make_remote_repo alpha sha
+  sha=$(git -C "$BATS_TEST_TMPDIR/remotes/alpha/sha" rev-parse HEAD)
+  echo "# v2" >> "$BATS_TEST_TMPDIR/remotes/alpha/sha/plugin.tmux"
+  git -C "$BATS_TEST_TMPDIR/remotes/alpha/sha" commit -q -am "v2"
+  set_mux_opt "@plugins" "file://$BATS_TEST_TMPDIR/remotes/alpha/sha#$sha"
+
+  run sh "$MUXPM" install
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$MUXPM_DIR/alpha/sha" rev-parse HEAD)" = "$sha" ]
+}
+
+@test "notify: escapes tmux # format sequences in display-message" {
+  set_mux_opt "@muxpm_lock" "on"
+  set_mux_opt "@muxpm_lockfile" "$BATS_TEST_TMPDIR/lock#{pane_id}"
+  set_mux_opt "@plugins" "owner/repo"
+
+  run sh "$MUXPM" lock
+  [ "$status" -eq 0 ]
+  grep -Fq '##{pane_id}' "$MOCK_STATE/calls.log"
+  ! grep -Fq 'lock#{pane_id}' "$MOCK_STATE/calls.log"
+}
