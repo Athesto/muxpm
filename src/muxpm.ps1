@@ -130,7 +130,7 @@ function Invoke-Main {
     'restore' { return (Invoke-Restore) }
     'self-update' { return (Invoke-SelfUpdate -Rest $Rest) }
     default {
-      [Console]::Error.WriteLine("Unknown command: $Cmd")
+      _Err "Unknown command: $Cmd"
       return 1
     }
   }
@@ -476,7 +476,7 @@ function Invoke-SelfUpdate {
     if ($restList[0] -in @('--check', '-c')) {
       $checkOnly = $true
     } else {
-      [Console]::Error.WriteLine("muxpm self-update: unknown option: $($restList[0])")
+      _Err "muxpm self-update: unknown option: $($restList[0])"
       return 1
     }
   }
@@ -484,7 +484,7 @@ function Invoke-SelfUpdate {
   $remoteVer = _Fetch-RemoteVersion
   if ([string]::IsNullOrEmpty($remoteVer)) { return 1 }
   if (-not (_Is-Semver $remoteVer)) {
-    [Console]::Error.WriteLine("muxpm self-update: invalid remote version: $remoteVer")
+    _Err "muxpm self-update: invalid remote version: $remoteVer"
     return 1
   }
 
@@ -532,7 +532,7 @@ function Invoke-SelfUpdate {
   } catch {
     Remove-Item -LiteralPath $tmpPs1 -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tmpRc -Force -ErrorAction SilentlyContinue
-    [Console]::Error.WriteLine("muxpm self-update: $($_.Exception.Message)")
+    _Err "muxpm self-update: $($_.Exception.Message)"
     return 1
   }
 
@@ -571,9 +571,15 @@ function _Flag-Enabled {
   return ($val -in @('on', '1', 'true', 'yes'))
 }
 
+# Writes directly to stdout so return codes never mix with pipeline output.
 function _Out {
   param([string]$Text)
   [Console]::WriteLine($Text)
+}
+
+function _Err {
+  param([string]$Text)
+  [Console]::Error.WriteLine($Text)
 }
 
 function _Notify {
@@ -668,7 +674,7 @@ function _Warn-SingularPlugin {
   if ($script:WarnedSingularPlugin) { return }
   $script:WarnedSingularPlugin = $true
   $msg = 'muxpm: warning: @plugin is deprecated; use @plugins (set -g overwrites)'
-  [Console]::Error.WriteLine($msg)
+  _Err $msg
   _Invoke-Mux @('display-message', $msg) | Out-Null
 }
 
@@ -760,7 +766,7 @@ function _Fetch-RemoteVersion {
     if ($null -eq $raw) { return '' }
     return $raw.Trim()
   } catch {
-    [Console]::Error.WriteLine("muxpm self-update: failed to fetch $url")
+    _Err "muxpm self-update: failed to fetch $url"
     return ''
   } finally {
     Remove-Item -LiteralPath $tmpVer -Force -ErrorAction SilentlyContinue
@@ -842,7 +848,7 @@ function _Parse-Spec {
     $url = "https://github.com/$cleanRepo.git"
     $pathPart = $repo
   } else {
-    [Console]::Error.WriteLine("muxpm: invalid plugin spec: $Spec")
+    _Err "muxpm: invalid plugin spec: $Spec"
     return $null
   }
 
@@ -852,15 +858,14 @@ function _Parse-Spec {
   }
   $segments = @($pathPart -split '[\\/]' | Where-Object { $_ -ne '' })
   if ($segments.Count -lt 2) {
-    [Console]::Error.WriteLine("muxpm: invalid plugin spec: $Spec")
+    _Err "muxpm: invalid plugin spec: $Spec"
     return $null
   }
 
   $repoName = $segments[$segments.Count - 1]
   if ($kind -eq 'shorthand') {
     if ($segments.Count -gt 2) {
-      $msg = "muxpm: invalid plugin spec: $Spec (missing newline/space?)"
-      [Console]::Error.WriteLine($msg)
+      _Err "muxpm: invalid plugin spec: $Spec (missing newline/space?)"
       return $null
     }
     $ownerName = $segments[0]
@@ -1083,6 +1088,8 @@ function _Clone-Plugin {
   ))
 }
 
+# Fetches origin <ref|HEAD> and checks out FETCH_HEAD so removing a #tag pin
+# transitions cleanly from detached HEAD back to the remote default branch.
 function _Update-Plugin {
   param(
     [string]$Target,

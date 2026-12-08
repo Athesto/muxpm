@@ -13,6 +13,7 @@ DEFAULT_ARG='--help'
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 MUX_BIN="${MUXPM_MUX:-tmux}"
 BASE_URL="${MUXPM_BASE_URL:-https://athesto.github.io/muxpm}"
+readonly VERSION PROGRAM DEFAULT_ARG SCRIPT_DIR MUX_BIN BASE_URL
 export GIT_TERMINAL_PROMPT=0
 WARNED_SINGULAR_PLUGIN=0
 
@@ -76,10 +77,10 @@ EOF
 #----------------------------------------------------------------------------------------
 
 main() {
-  command="${1:-$DEFAULT_ARG}"
+  cmd="${1:-$DEFAULT_ARG}"
   [ "$#" -gt 0 ] && shift 1
 
-  case "$command" in
+  case "$cmd" in
     -h|--help|help) _print_help ;;
     -v|--version|version) printf 'muxpm %s\n' "$VERSION" ;;
     setup) setup "$@" ;;
@@ -94,7 +95,7 @@ main() {
     restore) restore "$@" ;;
     self-update) self_update "$@" ;;
     *)
-      printf 'Unknown command: %s\n' "$command" >&2
+      _err "Unknown command: $cmd"
       exit 1
       ;;
   esac
@@ -226,7 +227,7 @@ clean() {
       removed=$((removed + 1))
     done
 
-    rmdir "$owner_dir" 2>/dev/null || true
+    rmdir -- "$owner_dir" 2>/dev/null || true
   done
 
   _notify "muxpm clean: $removed removed"
@@ -342,14 +343,14 @@ self_update() {
     "") ;;
     --check|-c) check_only=1 ;;
     *)
-      printf 'muxpm self-update: unknown option: %s\n' "$1" >&2
+      _err "muxpm self-update: unknown option: $1"
       return 1
       ;;
   esac
 
   remote_ver=$(_fetch_remote_version) || return 1
   if ! _is_semver "$remote_ver"; then
-    printf 'muxpm self-update: invalid remote version: %s\n' "$remote_ver" >&2
+    _err "muxpm self-update: invalid remote version: $remote_ver"
     return 1
   fi
 
@@ -370,7 +371,7 @@ self_update() {
     ! _download "$BASE_URL/reset-theme.conf" "$tmp_rc"; then
     rm -f -- "$tmp_sh" "$tmp_rc"
     trap - EXIT INT TERM
-    printf 'muxpm self-update: download failed\n' >&2
+    _err "muxpm self-update: download failed"
     return 1
   fi
 
@@ -378,7 +379,7 @@ self_update() {
   if [ "$got_ver" != "muxpm $remote_ver" ]; then
     rm -f -- "$tmp_sh" "$tmp_rc"
     trap - EXIT INT TERM
-    printf 'muxpm self-update: downloaded script failed verification\n' >&2
+    _err "muxpm self-update: downloaded script failed verification"
     return 1
   fi
 
@@ -392,6 +393,10 @@ self_update() {
 #----------------------------------------------------------------------------------------
 # HELPERS (internal functions prefixed with _)
 #----------------------------------------------------------------------------------------
+
+_err() {
+  printf '%s\n' "$1" >&2
+}
 
 _mux_option() {
   "$MUX_BIN" show-option -gqv "$1" 2>/dev/null || true
@@ -498,7 +503,7 @@ _warn_if_singular_plugin() {
   [ -n "$singular" ] || return 0
   WARNED_SINGULAR_PLUGIN=1
   msg="muxpm: warning: @plugin is deprecated; use @plugins (set -g overwrites)"
-  printf '%s\n' "$msg" >&2
+  _err "$msg"
   "$MUX_BIN" display-message "$msg" 2>/dev/null || true
 }
 
@@ -534,8 +539,8 @@ _has_local_files() {
 _install_local_files() {
   dest="$1"
   [ "$dest" = "$SCRIPT_DIR" ] && return 0
-  cp "$SCRIPT_DIR/muxpm.sh" "$dest/muxpm.sh"
-  cp "$SCRIPT_DIR/reset-theme.conf" "$dest/reset-theme.conf"
+  cp -- "$SCRIPT_DIR/muxpm.sh" "$dest/muxpm.sh"
+  cp -- "$SCRIPT_DIR/reset-theme.conf" "$dest/reset-theme.conf"
 }
 
 _download() {
@@ -544,7 +549,7 @@ _download() {
 
   case "$url" in
     file://*)
-      cp "${url#file://}" "$out"
+      cp -- "${url#file://}" "$out"
       return
       ;;
   esac
@@ -559,7 +564,7 @@ _download() {
     return
   fi
 
-  printf 'muxpm: curl or wget is required for downloads\n' >&2
+  _err "muxpm: curl or wget is required for downloads"
   return 1
 }
 
@@ -570,7 +575,7 @@ _fetch_remote_version() {
   if ! _download "$url" "$tmp_ver" 2>/dev/null; then
     rm -f -- "$tmp_ver"
     trap - EXIT INT TERM
-    printf 'muxpm self-update: failed to fetch %s\n' "$url" >&2
+    _err "muxpm self-update: failed to fetch $url"
     return 1
   fi
   IFS= read -r ver < "$tmp_ver" || ver=""
@@ -703,7 +708,7 @@ _parse_spec() {
       ps_path="$ps_repo"
       ;;
     *)
-      printf 'muxpm: invalid plugin spec: %s\n' "$ps_spec" >&2
+      _err "muxpm: invalid plugin spec: $ps_spec"
       return 1
       ;;
   esac
@@ -715,15 +720,14 @@ _parse_spec() {
 
   if [ -z "$ps_parent" ] || [ -z "$ps_name" ] ||
     [ "$ps_parent" = "$ps_path" ]; then
-    printf 'muxpm: invalid plugin spec: %s\n' "$ps_spec" >&2
+    _err "muxpm: invalid plugin spec: $ps_spec"
     return 1
   fi
 
   if [ "$ps_kind" = "shorthand" ]; then
     case "$ps_parent" in
       */*)
-        printf 'muxpm: invalid plugin spec: %s (missing newline/space?)\n' \
-          "$ps_spec" >&2
+        _err "muxpm: invalid plugin spec: $ps_spec (missing newline/space?)"
         return 1
         ;;
     esac
@@ -735,7 +739,7 @@ _parse_spec() {
   fi
 
   if [ -z "$ps_owner" ]; then
-    printf 'muxpm: invalid plugin spec: %s\n' "$ps_spec" >&2
+    _err "muxpm: invalid plugin spec: $ps_spec"
     return 1
   fi
 
@@ -1000,6 +1004,8 @@ _clone_plugin() {
   git clone --depth 1 --single-branch --recursive "$url" "$target"
 }
 
+# Fetches origin ${ref:-HEAD} and checks out FETCH_HEAD so removing a #tag pin
+# transitions cleanly from detached HEAD back to the remote default branch.
 _update_plugin() {
   target="$1"
   ref="$2"
