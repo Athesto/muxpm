@@ -2760,10 +2760,14 @@
                 "</span></span>"
             );
             lines.push(
-              '<span class="term-line">  <span class="t-cmd">set-option</span> <span class="t-flag">-ag</span> @plugins <span class="t-str">"' +
-                meta.plugin +
-                ' "</span></span>'
+              '<span class="term-line">  <span class="t-cmd">set-option</span> <span class="t-flag">-ag</span> @plugins <span class="t-str">&#39;</span></span>'
             );
+            lines.push(
+              '<span class="term-line">    <span class="t-str">' +
+                meta.plugin +
+                '</span></span>'
+            );
+            lines.push('<span class="term-line">  <span class="t-str">&#39;</span></span>');
           } else {
             lines.push(
               '<span class="term-line">  <span class="t-comment">' +
@@ -2851,7 +2855,9 @@
                 "run-shell '" + psRun + " reset-theme'",
                 "",
                 "# Plugins (supports plugin.conf and *.ps1 entrypoints)",
-                'set-option -ag @plugins "psmux/psmux-plugins "',
+                "set-option -ag @plugins '",
+                "  psmux/psmux-plugins",
+                "'",
               ]
             : [
                 t("snip_c1"),
@@ -2862,28 +2868,35 @@
                 "",
                 '%if "#{==:#{SKIN},catppuccin}"',
                 '  set-option -g @catppuccin_flavor "mocha"',
-                '  set-option -ag @plugins "catppuccin/tmux#v2.1.3 "',
+                "  set-option -ag @plugins '",
+                "    catppuccin/tmux#v2.1.3",
+                "  '",
                 '%elif "#{==:#{SKIN},gruvbox}"',
-                '  set-option -ag @plugins "egel/tmux-gruvbox "',
+                "  set-option -ag @plugins '",
+                "    egel/tmux-gruvbox",
+                "  '",
                 "%endif",
               ];
 
-          if (state.selectedPlugins.length > 0) {
-            out.push("");
-            out.push(t("snip_from_idx"));
-            state.selectedPlugins.forEach(function (spec) {
-              out.push('set-option -ag @plugins "' + spec + ' "');
-            });
+          var extraPlugins = state.selectedPlugins.slice();
+          if (optLocal.checked) {
+            extraPlugins.push(
+              isWin ? "~/dev/my-psmux-plugin" : "~/dev/my-tmux-theme"
+            );
           }
 
-          if (optLocal.checked) {
+          if (extraPlugins.length > 0) {
             out.push("");
-            out.push(t("snip_local"));
             out.push(
-              isWin
-                ? 'set-option -ag @plugins "~/dev/my-psmux-plugin "'
-                : 'set-option -ag @plugins "~/dev/my-tmux-theme "'
+              state.selectedPlugins.length > 0
+                ? t("snip_from_idx")
+                : t("snip_local")
             );
+            out.push("set-option -ag @plugins '");
+            extraPlugins.forEach(function (spec) {
+              out.push("  " + spec);
+            });
+            out.push("'");
           }
 
           var flags = [];
@@ -3092,7 +3105,7 @@
           var copyBtn = ev.target.closest("[data-reg-copy]");
           if (copyBtn) {
             var spec = copyBtn.getAttribute("data-reg-copy");
-            var line = 'set-option -ag @plugins "' + spec + ' "';
+            var line = "set-option -ag @plugins '\n  " + spec + "\n'";
             if (navigator.clipboard && navigator.clipboard.writeText) {
               navigator.clipboard.writeText(line).then(function () {
                 copyBtn.textContent = t("copied");

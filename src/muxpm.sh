@@ -14,6 +14,7 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 MUX_BIN="${MUXPM_MUX:-tmux}"
 BASE_URL="${MUXPM_BASE_URL:-https://athesto.github.io/muxpm}"
 export GIT_TERMINAL_PROMPT=0
+WARNED_SINGULAR_PLUGIN=0
 
 _print_help() {
   cat <<EOF
@@ -41,7 +42,7 @@ Options:
   -v, --version    Show muxpm version and exit
 
 Tmux Options:
-  @plugins                 Space/newline-separated plugin specs (use set-option -ag)
+  @plugins               Space/newline-separated plugin specs (use set-option -ag)
   @muxpm_dir             Plugins directory (default: ~/.tmux/plugins)
   @muxpm_keep            Space-separated @-option globs preserved by reset-theme
   @muxpm_install_key     Prefix key for install (default: I)
@@ -131,6 +132,7 @@ reset_theme() {
 }
 
 init() {
+  _warn_if_singular_plugin
   _bind_keys
   if _flag_enabled "@muxpm_auto_install" && _has_missing_plugins; then
     install >/dev/null 2>&1 || true
@@ -140,6 +142,7 @@ init() {
 }
 
 install() {
+  _warn_if_singular_plugin
   plugins_dir=$(_plugins_dir)
   plugins=$(_declared_plugins)
 
@@ -197,6 +200,7 @@ install() {
 }
 
 update() {
+  _warn_if_singular_plugin
   plugins_dir=$(_plugins_dir)
   plugins=$(_declared_plugins)
 
@@ -251,6 +255,7 @@ update() {
 }
 
 clean() {
+  _warn_if_singular_plugin
   plugins_dir=$(_plugins_dir)
   if [ ! -d "$plugins_dir" ]; then
     _notify "muxpm clean: plugins directory does not exist"
@@ -295,6 +300,7 @@ sync() {
 }
 
 list() {
+  _warn_if_singular_plugin
   plugins_dir=$(_plugins_dir)
   plugins=$(_declared_plugins)
 
@@ -338,6 +344,7 @@ lock() {
     return 1
   fi
 
+  _warn_if_singular_plugin
   plugins_dir=$(_plugins_dir)
   lockfile=$(_lockfile_path "$plugins_dir")
   plugins=$(_declared_plugins)
@@ -522,8 +529,34 @@ _lockfile_path() {
   _expand_tilde "$lf"
 }
 
+_clean_plugin_lines() {
+  raw="$1"
+  [ -n "$raw" ] || return 0
+  cr=$(printf '\r')
+  printf '%s\n' "$raw" | while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%"$cr"}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      ""|\#*) continue ;;
+    esac
+    line="${line%%[[:space:]]#*}"
+    printf '%s\n' "$line"
+  done
+}
+
+_warn_if_singular_plugin() {
+  [ "$WARNED_SINGULAR_PLUGIN" -eq 0 ] || return 0
+  singular=$(_clean_plugin_lines "$(_mux_option "@plugin")")
+  [ -n "$singular" ] || return 0
+  WARNED_SINGULAR_PLUGIN=1
+  msg="muxpm: warning: @plugin is deprecated; use @plugins (set -g overwrites)"
+  printf '%s\n' "$msg" >&2
+  "$MUX_BIN" display-message "$msg" 2>/dev/null || true
+}
+
 _declared_plugins() {
-  _mux_option "@plugins"
+  _clean_plugin_lines "$(_mux_option "@plugins")"
+  _clean_plugin_lines "$(_mux_option "@plugin")"
 }
 
 _is_git_repo() {

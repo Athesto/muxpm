@@ -39,6 +39,7 @@ $script:BaseUrl = if ($env:MUXPM_BASE_URL) {
   'https://athesto.github.io/muxpm'
 }
 $env:GIT_TERMINAL_PROMPT = '0'
+$script:WarnedSingularPlugin = $false
 
 function _Print-Help {
   _Out @"
@@ -621,10 +622,38 @@ function _Lockfile-Path {
   return (_Expand-HomePath $lf)
 }
 
+function _Parse-PluginText {
+  param([string]$Raw)
+  if ([string]::IsNullOrWhiteSpace($Raw)) { return @() }
+  $items = New-Object System.Collections.Generic.List[string]
+  foreach ($line in ($Raw -split '\r?\n')) {
+    $trimmed = $line.Trim()
+    if ([string]::IsNullOrEmpty($trimmed) -or $trimmed.StartsWith('#')) { continue }
+    $cleaned = $trimmed -replace '\s+#.*$', ''
+    foreach ($tok in ($cleaned -split '\s+')) {
+      if (-not [string]::IsNullOrEmpty($tok)) { $items.Add($tok) }
+    }
+  }
+  return @($items)
+}
+
+function _Warn-SingularPlugin {
+  if ($script:WarnedSingularPlugin) { return }
+  $script:WarnedSingularPlugin = $true
+  $msg = 'muxpm: warning: @plugin is deprecated; use @plugins (set -g overwrites)'
+  [Console]::Error.WriteLine($msg)
+  _Invoke-Mux @('display-message', $msg) | Out-Null
+}
+
 function _Declared-Plugins {
-  $raw = _Mux-Option '@plugins'
-  if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
-  return @($raw -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+  $all = New-Object System.Collections.Generic.List[string]
+  foreach ($p in @(_Parse-PluginText (_Mux-Option '@plugins'))) { $all.Add($p) }
+  $singular = @(_Parse-PluginText (_Mux-Option '@plugin'))
+  if ($singular.Count -gt 0) {
+    _Warn-SingularPlugin
+    foreach ($p in $singular) { $all.Add($p) }
+  }
+  return @($all)
 }
 
 function _Join-RelPath {

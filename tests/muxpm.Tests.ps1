@@ -512,4 +512,31 @@ Describe 'muxpm.ps1' {
     (Get-Content -LiteralPath (Join-Path $inst 'reset-theme.conf') -Raw) |
       Should -Match '# updated reset'
   }
+
+  It 'multiline @plugins ignores # comment lines and inline comments, keeps #ref' {
+    $u1 = New-RemoteRepo $script:Ctx 'alpha' 'tmux'
+    $u2 = New-RemoteRepo $script:Ctx 'beta' 'notify'
+    $u3 = New-RemoteRepo $script:Ctx 'gamma' 'disabled'
+
+    $val = "`n  $u1#v1.0  # pinned version`n  # $u3`n  $u2`n"
+    Set-MuxOpt $script:Ctx '@plugins' $val
+
+    $res = Invoke-Muxpm $script:Ctx @('install')
+    $res.ExitCode | Should -Be 0
+    (Test-Path (Join-Path $script:Ctx.Plugins 'alpha\tmux\.git')) | Should -BeTrue
+    (Test-Path (Join-Path $script:Ctx.Plugins 'beta\notify\.git')) | Should -BeTrue
+    (Test-Path (Join-Path $script:Ctx.Plugins 'gamma\disabled')) | Should -BeFalse
+  }
+
+  It 'singular @plugin still installs plugin and emits deprecation warning once' {
+    $u1 = New-RemoteRepo $script:Ctx 'alpha' 'notify'
+    Set-MuxOpt $script:Ctx '@plugin' $u1
+
+    $res = Invoke-Muxpm $script:Ctx @('install')
+    $res.ExitCode | Should -Be 0
+    (Test-Path (Join-Path $script:Ctx.Plugins 'alpha\notify\.git')) | Should -BeTrue
+    $res.Output | Should -Match 'warning: @plugin is deprecated; use @plugins'
+    $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log')
+    @($calls | Where-Object { $_ -match '@plugin is deprecated' }).Count | Should -Be 1
+  }
 }

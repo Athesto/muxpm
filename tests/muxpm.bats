@@ -384,3 +384,33 @@ OPTS
   [ "$output" = "muxpm 9.9.9" ]
   grep -q "# updated reset" "$inst/reset-theme.conf"
 }
+
+@test "multiline @plugins: ignores # comment lines and inline comments, keeps #ref" {
+  make_remote_repo alpha tmux
+  make_remote_repo beta notify
+  make_remote_repo gamma disabled
+
+  set_mux_opt "@plugins" "
+    file://$BATS_TEST_TMPDIR/remotes/alpha/tmux#v1.0  # pinned version
+    # file://$BATS_TEST_TMPDIR/remotes/gamma/disabled
+    file://$BATS_TEST_TMPDIR/remotes/beta/notify
+  "
+
+  run sh "$MUXPM" install
+  [ "$status" -eq 0 ]
+  [ -d "$MUXPM_DIR/alpha/tmux/.git" ]
+  [ -d "$MUXPM_DIR/beta/notify/.git" ]
+  [ ! -d "$MUXPM_DIR/gamma/disabled" ]
+}
+
+@test "singular @plugin: still installs plugin and emits deprecation warning once" {
+  make_remote_repo alpha notify
+  set_mux_opt "@plugin" "file://$BATS_TEST_TMPDIR/remotes/alpha/notify"
+
+  run sh "$MUXPM" install
+  [ "$status" -eq 0 ]
+  [ -d "$MUXPM_DIR/alpha/notify/.git" ]
+  [[ "$output" == *"warning: @plugin is deprecated; use @plugins"* ]]
+  count=$(grep -c "@plugin is deprecated" "$MOCK_STATE/calls.log")
+  [ "$count" -eq 1 ]
+}

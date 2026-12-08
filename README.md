@@ -53,14 +53,21 @@ Built as an explicit, lightweight alternative to:
 
    %if "#{==:#{SKIN},catppuccin}"
      set-option -g @catppuccin_flavor "mocha"
-     set-option -ag @plugins "catppuccin/tmux#v2.1.3 "
+     set-option -ag @plugins '
+       catppuccin/tmux#v2.1.3
+     '
    %elif "#{==:#{SKIN},gruvbox}"
-     set-option -ag @plugins "egel/tmux-gruvbox "
+     set-option -ag @plugins '
+       egel/tmux-gruvbox
+     '
    %endif
 
-   # Additional plugins (always -ag with trailing space; local paths supported)
-   # set-option -ag @plugins "tmux-plugins/tmux-resurrect "
-   # set-option -ag @plugins "~/dev/my-tmux-plugin "
+   # Additional plugins (multiline block — Enter separates entries; # comments ignored)
+   set-option -ag @plugins '
+     tmux-plugins/tmux-resurrect
+     # tmux-plugins/tmux-yank
+     # ~/dev/my-tmux-plugin
+   '
 
    # Optional feature flags (all default to off)
    # set-option -g @muxpm_lock on
@@ -84,7 +91,9 @@ Built as an explicit, lightweight alternative to:
    run-shell 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.psmux\muxpm\muxpm.ps1" reset-theme'
 
    # 2. Declare plugins (supports plugin.conf and *.ps1 entrypoints)
-   set-option -ag @plugins "psmux/psmux-plugins "
+   set-option -ag @plugins '
+     psmux/psmux-plugins
+   '
 
    # Optional feature flags (all default to off)
    # set-option -g @muxpm_lock on
@@ -130,7 +139,7 @@ Development tasks use [`just`](https://github.com/casey/just) for identical comm
 
 ```sh
 just lint          # 90-col check, tabs, VERSION sync (sh == ps1), sh -n, shellcheck
-just test          # lint + Bats (23 tests on Unix) or Pester v5 (21 tests on Windows)
+just test          # lint + Bats (25 tests on Unix) or Pester v5 (23 tests on Windows)
 just build         # assemble _site/ offline (website + compiled registry + src/*)
 just serve         # preview _site/ on http://localhost:8000
 just bump 0.2.0    # atomically bump VERSION, src/muxpm.sh, and src/muxpm.ps1
