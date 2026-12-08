@@ -307,6 +307,7 @@ function Invoke-Clean {
   $ownerDirs = @(Get-ChildItem -LiteralPath $pluginsDir -Directory `
     -ErrorAction SilentlyContinue)
   foreach ($ownerDir in $ownerDirs) {
+    if (_Is-GitRepo $ownerDir.FullName) { continue }
     $repoDirs = @(Get-ChildItem -LiteralPath $ownerDir.FullName -Directory `
       -ErrorAction SilentlyContinue)
     foreach ($repoDir in $repoDirs) {
@@ -526,14 +527,15 @@ function Invoke-SelfUpdate {
 
 function _Invoke-Mux {
   param([string[]]$MuxArgs)
+  $prev = $ErrorActionPreference
   try {
-    $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     $out = & $script:MuxBin @MuxArgs 2>$null
-    $ErrorActionPreference = $prev
     return $out
   } catch {
     return @()
+  } finally {
+    $ErrorActionPreference = $prev
   }
 }
 
@@ -647,11 +649,16 @@ function _Warn-SingularPlugin {
 
 function _Declared-Plugins {
   $all = New-Object System.Collections.Generic.List[string]
-  foreach ($p in @(_Parse-PluginText (_Mux-Option '@plugins'))) { $all.Add($p) }
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($p in @(_Parse-PluginText (_Mux-Option '@plugins'))) {
+    if ($seen.Add($p)) { $all.Add($p) }
+  }
   $singular = @(_Parse-PluginText (_Mux-Option '@plugin'))
   if ($singular.Count -gt 0) {
     _Warn-SingularPlugin
-    foreach ($p in $singular) { $all.Add($p) }
+    foreach ($p in $singular) {
+      if ($seen.Add($p)) { $all.Add($p) }
+    }
   }
   return @($all)
 }
@@ -822,14 +829,15 @@ function _Parse-Spec {
 }
 
 function _Active-GitRelDirs {
-  $set = New-Object 'System.Collections.Generic.HashSet[string]'
+  $cmp = [System.StringComparer]::OrdinalIgnoreCase
+  $set = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList $cmp
   foreach ($spec in (_Declared-Plugins)) {
     $parsed = _Parse-Spec $spec
     if ($null -ne $parsed -and $parsed.Type -eq 'git') {
       [void]$set.Add($parsed.RelDir)
     }
   }
-  return $set
+  return ,$set
 }
 
 function _Has-MissingPlugins {
@@ -940,13 +948,14 @@ function _Source-PluginDir {
   $entries = @(Get-ChildItem -LiteralPath $PluginDir -Filter '*.ps1' -File `
     -ErrorAction SilentlyContinue)
   foreach ($entry in $entries) {
+    $prev = $ErrorActionPreference
     try {
-      $prev = $ErrorActionPreference
       $ErrorActionPreference = 'Continue'
       & $psExe -NoProfile -ExecutionPolicy Bypass -File $entry.FullName *> $null
-      $ErrorActionPreference = $prev
     } catch {
       # Keep loading remaining plugins if one plugin script fails
+    } finally {
+      $ErrorActionPreference = $prev
     }
   }
 }
@@ -968,20 +977,26 @@ function _Source-AllPlugins {
 function _Run-Git {
   param([string[]]$GitArgs)
   $prev = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  & git @GitArgs *> $null
-  $code = $LASTEXITCODE
-  $ErrorActionPreference = $prev
+  try {
+    $ErrorActionPreference = 'Continue'
+    & git @GitArgs *> $null
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prev
+  }
   return ($code -eq 0)
 }
 
 function _Run-GitOutput {
   param([string[]]$GitArgs)
   $prev = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  $out = & git @GitArgs 2>$null
-  $code = $LASTEXITCODE
-  $ErrorActionPreference = $prev
+  try {
+    $ErrorActionPreference = 'Continue'
+    $out = & git @GitArgs 2>$null
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prev
+  }
   if ($code -ne 0 -or $null -eq $out) { return '' }
   return ($out -join "`n")
 }

@@ -48,7 +48,10 @@ _check_shell() {
     sh_err=1
   fi
 
-  command -v shellcheck >/dev/null 2>&1 || return "$sh_err"
+  if ! command -v shellcheck >/dev/null 2>&1; then
+    printf '%s: shellcheck is required (install shellcheck)\n' "$display_path" >&2
+    return 1
+  fi
 
   if ! shellcheck "$src_file"; then
     printf '%s: shellcheck failed\n' "$display_path" >&2
@@ -58,14 +61,56 @@ _check_shell() {
   return "$sh_err"
 }
 
+_read_staged_or_file() {
+  path="$1"
+  out="$2"
+  if git diff --cached --name-only -- "$path" | grep -q .; then
+    git show ":$path" > "$out"
+    return 0
+  fi
+  [ -f "$path" ] || return 1
+  cp -- "$path" "$out"
+}
+
+_check_version_sync() {
+  ver_file="$TMP_DIR/VERSION"
+  _read_staged_or_file "VERSION" "$ver_file" || return 0
+  IFS= read -r expected < "$ver_file" || expected=""
+  sync_err=0
+
+  sh_file="$TMP_DIR/muxpm.sh"
+  if _read_staged_or_file "src/muxpm.sh" "$sh_file"; then
+    if ! grep -Fq "VERSION='$expected'" "$sh_file"; then
+      printf 'src/muxpm.sh: VERSION does not match VERSION (%s)\n' "$expected" >&2
+      sync_err=1
+    fi
+  fi
+
+  ps_file="$TMP_DIR/muxpm.ps1"
+  if _read_staged_or_file "src/muxpm.ps1" "$ps_file"; then
+    if ! grep -Fq "\$script:Version = '$expected'" "$ps_file"; then
+      printf "src/muxpm.ps1: \$script:Version does not match VERSION (%s)\n" \
+        "$expected" >&2
+      sync_err=1
+    fi
+  fi
+
+  return "$sync_err"
+}
+
 main() {
   failed=0
+  check_ver=0
   staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
   [ -n "$staged_files" ] || exit 0
 
   tmp_file="$TMP_DIR/staged"
   while IFS= read -r file; do
     [ -n "$file" ] || continue
+
+    case "$file" in
+      VERSION|src/muxpm.sh|src/muxpm.ps1) check_ver=1 ;;
+    esac
 
     case "$file" in
       *.sh|.githooks/*)
@@ -81,6 +126,10 @@ main() {
   done <<EOF
 $staged_files
 EOF
+
+  if [ "$check_ver" -eq 1 ]; then
+    _check_version_sync || failed=1
+  fi
 
   exit "$failed"
 }

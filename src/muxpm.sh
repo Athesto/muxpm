@@ -267,6 +267,7 @@ clean() {
 
   for owner_dir in "$plugins_dir"/*; do
     [ -d "$owner_dir" ] || continue
+    _is_git_repo "$owner_dir" && continue
     owner_name=$(basename -- "$owner_dir")
 
     for repo_dir in "$owner_dir"/*; do
@@ -554,9 +555,25 @@ _warn_if_singular_plugin() {
   "$MUX_BIN" display-message "$msg" 2>/dev/null || true
 }
 
+_dedupe_lines() {
+  nl='
+'
+  seen=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    case "$nl$seen" in
+      *"$nl$line$nl"*) continue ;;
+    esac
+    seen="$seen$line$nl"
+    printf '%s\n' "$line"
+  done
+}
+
 _declared_plugins() {
-  _clean_plugin_lines "$(_mux_option "@plugins")"
-  _clean_plugin_lines "$(_mux_option "@plugin")"
+  {
+    _clean_plugin_lines "$(_mux_option "@plugins")"
+    _clean_plugin_lines "$(_mux_option "@plugin")"
+  } | _dedupe_lines
 }
 
 _is_git_repo() {

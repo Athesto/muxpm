@@ -80,8 +80,12 @@ EOF
   [ "$status" -eq 0 ]
 }
 
+@test "lint: pre-commit hook passes POSIX sh syntax check" {
+  run sh -n "$BATS_TEST_DIRNAME/../.githooks/pre-commit"
+  [ "$status" -eq 0 ]
+}
+
 @test "lint: muxpm.sh passes shellcheck" {
-  command -v shellcheck >/dev/null 2>&1 || skip "shellcheck not installed"
   run shellcheck "$MUXPM"
   [ "$status" -eq 0 ]
 }
@@ -413,4 +417,59 @@ OPTS
   [[ "$output" == *"warning: @plugin is deprecated; use @plugins"* ]]
   count=$(grep -c "@plugin is deprecated" "$MOCK_STATE/calls.log")
   [ "$count" -eq 1 ]
+}
+
+@test "list: duplicate declared specs are reported once in order" {
+  set_mux_opt "@plugins" "owner/repo
+other/tool
+owner/repo"
+
+  run sh "$MUXPM" list
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -c 'owner/repo')" -eq 1 ]
+  [ "$(printf '%s\n' "$output" | grep -c 'other/tool')" -eq 1 ]
+}
+
+@test "clean: preserves nested repos under a legacy level-1 git repo" {
+  mkdir -p "$MUXPM_DIR/tpm/plugins"
+  git -C "$MUXPM_DIR/tpm" init -q
+  git -C "$MUXPM_DIR/tpm/plugins" init -q
+  set_mux_opt "@plugins" ""
+
+  run sh "$MUXPM" clean
+  [ "$status" -eq 0 ]
+  [ -d "$MUXPM_DIR/tpm/plugins/.git" ]
+}
+
+@test "hook: rejects a staged VERSION/script mismatch" {
+  repo="$BATS_TEST_TMPDIR/hookrepo-ver"
+  mkdir -p "$repo/src"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email "t@example.com"
+  git -C "$repo" config user.name "T"
+  cp "$BATS_TEST_DIRNAME/../.githooks/pre-commit" "$repo/.git/hooks/pre-commit"
+  chmod +x "$repo/.git/hooks/pre-commit"
+  printf '0.1.0\n' > "$repo/VERSION"
+  printf "#!/bin/sh\nVERSION='9.9.9'\n" > "$repo/src/muxpm.sh"
+  git -C "$repo" add VERSION src/muxpm.sh
+
+  run sh -c 'cd "$1" && sh .git/hooks/pre-commit' _ "$repo"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"VERSION does not match"* ]]
+}
+
+@test "hook: fails when shellcheck is missing" {
+  repo="$BATS_TEST_TMPDIR/hookrepo-sc"
+  mkdir -p "$repo/src"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email "t@example.com"
+  git -C "$repo" config user.name "T"
+  cp "$BATS_TEST_DIRNAME/../.githooks/pre-commit" "$repo/.git/hooks/pre-commit"
+  chmod +x "$repo/.git/hooks/pre-commit"
+  printf '#!/bin/sh\ntrue\n' > "$repo/src/extra.sh"
+  git -C "$repo" add src/extra.sh
+
+  run env PATH="/usr/bin:/bin" sh -c 'cd "$1" && sh .git/hooks/pre-commit' _ "$repo"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"shellcheck is required"* ]]
 }

@@ -514,29 +514,66 @@ Describe 'muxpm.ps1' {
   }
 
   It 'multiline @plugins ignores # comment lines and inline comments, keeps #ref' {
-    $u1 = New-RemoteRepo $script:Ctx 'alpha' 'tmux'
-    $u2 = New-RemoteRepo $script:Ctx 'beta' 'notify'
-    $u3 = New-RemoteRepo $script:Ctx 'gamma' 'disabled'
+    $u1 = To-FileUri (New-RemoteRepo $script:Ctx 'alpha' 'tmux')
+    $u2 = To-FileUri (New-RemoteRepo $script:Ctx 'beta' 'notify')
+    $u3 = To-FileUri (New-RemoteRepo $script:Ctx 'gamma' 'disabled')
 
     $val = "`n  $u1#v1.0  # pinned version`n  # $u3`n  $u2`n"
     Set-MuxOpt $script:Ctx '@plugins' $val
 
     $res = Invoke-Muxpm $script:Ctx @('install')
     $res.ExitCode | Should -Be 0
-    (Test-Path (Join-Path $script:Ctx.Plugins 'alpha\tmux\.git')) | Should -BeTrue
-    (Test-Path (Join-Path $script:Ctx.Plugins 'beta\notify\.git')) | Should -BeTrue
-    (Test-Path (Join-Path $script:Ctx.Plugins 'gamma\disabled')) | Should -BeFalse
+    $p1 = Join-Path (Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'tmux') '.git'
+    $p2 = Join-Path (Join-Path (Join-Path $script:Ctx.Plugins 'beta') 'notify') '.git'
+    $p3 = Join-Path (Join-Path $script:Ctx.Plugins 'gamma') 'disabled'
+    (Test-Path -LiteralPath $p1) | Should -BeTrue
+    (Test-Path -LiteralPath $p2) | Should -BeTrue
+    (Test-Path -LiteralPath $p3) | Should -BeFalse
   }
 
   It 'singular @plugin still installs plugin and emits deprecation warning once' {
-    $u1 = New-RemoteRepo $script:Ctx 'alpha' 'notify'
+    $u1 = To-FileUri (New-RemoteRepo $script:Ctx 'alpha' 'notify')
     Set-MuxOpt $script:Ctx '@plugin' $u1
 
     $res = Invoke-Muxpm $script:Ctx @('install')
     $res.ExitCode | Should -Be 0
-    (Test-Path (Join-Path $script:Ctx.Plugins 'alpha\notify\.git')) | Should -BeTrue
+    $p1 = Join-Path (Join-Path (Join-Path $script:Ctx.Plugins 'alpha') 'notify') '.git'
+    (Test-Path -LiteralPath $p1) | Should -BeTrue
     $res.Output | Should -Match 'warning: @plugin is deprecated; use @plugins'
     $calls = Get-Content -LiteralPath (Join-Path $script:Ctx.State 'calls.log')
     @($calls | Where-Object { $_ -match '@plugin is deprecated' }).Count | Should -Be 1
+  }
+
+  It 'clean keeps an active plugin whose on-disk case differs from @plugins' {
+    $repoDir = Join-Path (Join-Path $script:Ctx.Plugins 'owner') 'repo'
+    New-Item -ItemType Directory -Force -Path $repoDir | Out-Null
+    & git -C $repoDir init -q
+    Set-MuxOpt $script:Ctx '@plugins' 'Owner/Repo'
+
+    $r = Invoke-Muxpm $script:Ctx @('clean')
+    $r.ExitCode | Should -Be 0
+    Test-Path -LiteralPath $repoDir | Should -BeTrue
+  }
+
+  It 'clean preserves nested repos under a legacy level-1 git repo' {
+    $tpmDir = Join-Path $script:Ctx.Plugins 'tpm'
+    $nestedDir = Join-Path $tpmDir 'plugins'
+    New-Item -ItemType Directory -Force -Path $nestedDir | Out-Null
+    & git -C $tpmDir init -q
+    & git -C $nestedDir init -q
+    Set-MuxOpt $script:Ctx '@plugins' ''
+
+    $r = Invoke-Muxpm $script:Ctx @('clean')
+    $r.ExitCode | Should -Be 0
+    Test-Path -LiteralPath (Join-Path $nestedDir '.git') | Should -BeTrue
+  }
+
+  It 'list reports duplicate declared specs only once' {
+    Set-MuxOpt $script:Ctx '@plugins' "owner/repo`nother/tool`nowner/repo"
+
+    $r = Invoke-Muxpm $script:Ctx @('list')
+    $r.ExitCode | Should -Be 0
+    $lines = @($r.Output -split '\r?\n' | Where-Object { $_ -match 'owner/repo' })
+    $lines.Count | Should -Be 1
   }
 }

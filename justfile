@@ -14,7 +14,8 @@ lint:
 
 [unix]
 _lint-unix:
-  sh -n src/muxpm.sh .githooks/pre-commit
+  sh -n src/muxpm.sh
+  sh -n .githooks/pre-commit
   shellcheck src/muxpm.sh .githooks/pre-commit
 
 [windows]
