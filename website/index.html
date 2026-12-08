@@ -9,6 +9,42 @@
       content="Gestor de plugins y normalización de temas para tmux y psmux en POSIX sh puro. Sin binarios externos, sin colisiones, compatible con %if y plugins existentes."
     />
     <meta name="theme-color" content="#F7F5F0" />
+    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+    <link rel="canonical" href="https://athesto.github.io/muxpm/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="muxpm" />
+    <meta
+      property="og:title"
+      content="muxpm — Gestor minimalista de plugins y temas para tmux y psmux"
+    />
+    <meta
+      property="og:description"
+      content="Zero-dependency plugin and theme manager for tmux (POSIX sh + git) and psmux (native PowerShell + git)."
+    />
+    <meta property="og:url" content="https://athesto.github.io/muxpm/" />
+    <meta
+      property="og:image"
+      content="https://athesto.github.io/muxpm/assets/og-card.png"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="muxpm — Zero-dependency plugin and theme manager for tmux and psmux"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="muxpm — Minimalist plugin & theme manager for tmux and psmux"
+    />
+    <meta
+      name="twitter:description"
+      content="Zero-dependency plugin and theme manager for tmux (POSIX sh + git) and psmux (PowerShell + git)."
+    />
+    <meta
+      name="twitter:image"
+      content="https://athesto.github.io/muxpm/assets/og-card.png"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -144,10 +180,23 @@
         letter-spacing: -0.02em;
       }
 
-      .brand-mark {
-        width: 24px;
-        height: 24px;
-        color: var(--accent);
+      .brand-logo {
+        display: block;
+        height: 30px;
+        width: auto;
+        flex-shrink: 0;
+      }
+
+      .footer-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      .footer-mark {
+        display: block;
+        width: 18px;
+        height: 18px;
         flex-shrink: 0;
       }
 
@@ -1481,22 +1530,14 @@
 
     <header class="site-header">
       <div class="wrap header-inner">
-        <a class="brand" href="#">
-          <svg
-            class="brand-mark"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.75"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="4" width="18" height="16" rx="2" />
-            <line x1="12" y1="4" x2="12" y2="16" />
-            <line x1="3" y1="16" x2="21" y2="16" />
-          </svg>
-          <span>muxpm</span>
+        <a class="brand" href="#" aria-label="muxpm">
+          <img
+            class="brand-logo"
+            src="./assets/logo-light.svg"
+            alt="muxpm"
+            width="122"
+            height="30"
+          />
         </a>
         <nav aria-label="Navegación principal">
           <ul class="nav-links">
@@ -2157,7 +2198,17 @@
 
     <footer class="site-footer">
       <div class="wrap footer-inner">
-        <span data-i18n-html="footer_note">muxpm · MIT · <code>Athesto/muxpm</code></span>
+        <span class="footer-brand">
+          <img
+            class="footer-mark"
+            src="./assets/logo-mark-light.svg"
+            alt=""
+            width="18"
+            height="18"
+            aria-hidden="true"
+          />
+          <span data-i18n-html="footer_note">muxpm · MIT · <code>Athesto/muxpm</code></span>
+        </span>
         <ul class="footer-links">
           <li><a href="./muxpm.sh">muxpm.sh</a></li>
           <li><a href="./muxpm.ps1">muxpm.ps1</a></li>

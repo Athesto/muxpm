@@ -1,6 +1,14 @@
-# muxpm
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="website/assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="website/assets/logo-light.svg" />
+    <img alt="muxpm" src="website/assets/logo-light.svg" height="64" />
+  </picture>
+</p>
 
-Simple, zero-dependency plugin and theme manager for **`tmux`** (Unix) and **`psmux`** (native Windows).
+<p align="center">
+  Simple, zero-dependency plugin and theme manager for <strong><code>tmux</code></strong> (Unix) and <strong><code>psmux</code></strong> (native Windows).
+</p>
 
 > Landing page, interactive Quickstart, and GitHub-star Plugin Index (ES / EN / PT):
 > **[athesto.github.io/muxpm](https://athesto.github.io/muxpm/)**

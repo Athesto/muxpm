@@ -25,6 +25,14 @@ SITE_FILES = [
     ("VERSION", "VERSION"),
     ("README.md", "README.md"),
 ]
+SITE_ASSETS = [
+    "favicon.svg",
+    "logo-light.svg",
+    "logo-dark.svg",
+    "logo-mark-light.svg",
+    "logo-mark-dark.svg",
+    "og-card.png",
+]
 
 
 def cmd_lint() -> int:
@@ -58,6 +66,12 @@ def cmd_copy_site() -> int:
     out.mkdir(exist_ok=True)
     for src, dst in SITE_FILES:
         shutil.copy2(ROOT / src, out / dst)
+
+    assets_src = ROOT / "website/assets"
+    assets_dst = out / "assets"
+    assets_dst.mkdir(exist_ok=True)
+    for name in SITE_ASSETS:
+        shutil.copy2(assets_src / name, assets_dst / name)
     return 0
 
 
